@@ -43,7 +43,7 @@ The recorder currently exposes resolution, frame rate and bitrate. Exposure, gai
 
 ## 4. Verify recording performance
 
-- [ ] Compare 720p and 1080p using the chosen optical settings. A 16 Mbps recording is a starting comparison, not a guaranteed optimum.
+- [ ] Compare 1280x960 and 1600x1200 (both full-sensor 4:3) using the chosen optical settings. Confirm `field_of_view` in `session.json` reports `full`. A 16 Mbps recording is a starting comparison, not a guaranteed optimum.
 - [ ] Re-test maximum-rate recording after tuning at a fixed rate. Confirm the applied exposure and image quality still meet the requirements.
 - [ ] Inspect `session.json`, encoded timestamp gaps and actual video playback. Keep `clean.mp4` and the derived `clean-10fps.mp4`.
 

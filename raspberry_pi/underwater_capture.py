@@ -30,6 +30,24 @@ def capture_rate(value):
     return 'max' if value == 'max' else positive(value)
 
 
+SENSOR_MODE = (2028, 1520)  # IMX500 2x2-binned mode covering the whole pixel array
+MIN_FOV_COVERAGE = .98
+
+
+def field_of_view(metadata, properties, controls):
+    """Compare the applied ScalerCrop with the largest crop the sensor mode allows."""
+    crop = metadata.get('ScalerCrop')
+    maximum = properties.get('ScalerCropMaximum')
+    if maximum is None and 'ScalerCrop' in controls:
+        maximum = controls['ScalerCrop'][1]
+    if crop is None or maximum is None:
+        return dict(status='unverified', scaler_crop=crop, maximum=maximum)
+    crop, maximum = [tuple(int(v) for v in rect) for rect in (crop, maximum)]
+    width, height = crop[2] / maximum[2], crop[3] / maximum[3]
+    return dict(status='full' if min(width, height) >= MIN_FOV_COVERAGE else 'cropped',
+                scaler_crop=crop, maximum=maximum, width_coverage=width, height_coverage=height)
+
+
 def make_10fps_copy(directory):
     """Resample presentation times after capture; never slow the master recording."""
     destination = directory / 'clean-10fps.mp4'
@@ -58,7 +76,9 @@ def parse_args(argv=None):
     parser.add_argument('--hoop', action='store_true', help='run the existing ellipse tracker on the Pi CPU')
     parser.add_argument('--camera', type=int, default=0)
     parser.add_argument('--width', type=int, default=1280)
-    parser.add_argument('--height', type=int, default=720)
+    parser.add_argument('--height', type=int, default=960)
+    parser.add_argument('--allow-crop', action='store_true',
+                        help='permit a non-4:3 size or a reduced ScalerCrop; narrows the field of view')
     parser.add_argument('--fps', type=capture_rate, default='max',
                         help='max for the configured sensor mode, or a positive numeric capture rate')
     parser.add_argument('--process-fps', type=positive, default=10)
@@ -70,6 +90,9 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.width < 640 or args.width % 2 or args.height < 480 or args.height % 2:
         parser.error('recording size must be even and at least 640x480')
+    if args.width * 3 != args.height * 4 and not args.allow_crop:
+        parser.error('recording size must be 4:3 to keep the full sensor field of view '
+                     '(for example 1280x960 or 1600x1200); add --allow-crop to accept a narrower view')
     if args.camera < 0 or args.bitrate <= 0 or not 1 <= args.port <= 65535:
         parser.error('invalid camera, bitrate or port')
     return args
@@ -225,6 +248,7 @@ def run(args):
         camera.configure(camera.create_video_configuration(
             main={'size': (args.width, args.height), 'format': 'YUV420'},
             lores={'size': (640, lores_height), 'format': 'YUV420'},
+            sensor={'output_size': SENSOR_MODE, 'bit_depth': 10},
             controls={} if args.fps == 'max' else {'FrameRate': args.fps}, buffer_count=6, queue=False))
         if args.fps == 'max':
             minimum_duration = int(camera.camera_controls['FrameDurationLimits'][0])
@@ -257,6 +281,15 @@ def run(args):
                 finally:
                     request.release()  # Never hold a camera buffer during CV, JPEG or disk work.
                 processing_start = time.monotonic()
+                if 'field_of_view' not in summary:
+                    summary['field_of_view'] = field_of_view(metadata, camera.camera_properties,
+                                                             camera.camera_controls)
+                    fov = summary['field_of_view']
+                    print(f"Field of view: {fov['status']}, ScalerCrop {fov.get('scaler_crop')} "
+                          f"of {fov.get('maximum')}", flush=True)
+                    if fov['status'] == 'cropped' and not args.allow_crop:
+                        raise RuntimeError(f"Camera cropped the sensor to {fov['scaler_crop']} of "
+                                           f"{fov['maximum']}; use a 4:3 size or --allow-crop")
                 sensor = metadata['SensorTimestamp']
                 if last_sensor is not None and sensor <= last_sensor:
                     raise RuntimeError('Non-increasing camera SensorTimestamp')

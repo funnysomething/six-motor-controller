@@ -74,19 +74,45 @@ class CaptureTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(SystemExit), patch('sys.stderr', io.StringIO()):
                 capture.parse_args(['--output', 'test', '--fps', value])
 
-    def session(self, directory, hoop=False, encoder_error=False, capture_error=False):
+    def test_defaults_keep_full_sensor_4_3_view(self):
+        args = capture.parse_args(['--output', 'test'])
+        self.assertEqual((args.width, args.height), (1280, 960))
+        self.assertFalse(args.allow_crop)
+
+    def test_rejects_non_4_3_size_unless_crop_allowed(self):
+        for size in (('1280', '720'), ('1920', '1080')):
+            with self.subTest(size=size), self.assertRaises(SystemExit), patch('sys.stderr', io.StringIO()):
+                capture.parse_args(['--output', 'test', '--width', size[0], '--height', size[1]])
+        args = capture.parse_args(['--output', 'test', '--width', '1280', '--height', '720', '--allow-crop'])
+        self.assertEqual((args.width, args.height), (1280, 720))
+        self.assertEqual(capture.parse_args(['--output', 'test', '--width', '1600', '--height', '1200']).height, 1200)
+
+    def test_field_of_view_matches_logged_dry_session_crop(self):
+        # ScalerCrop logged by the dry dataset sessions at 1280x960 from the 2028x1520 mode.
+        fov = capture.field_of_view({'ScalerCrop': [10, 16, 4052, 3040]},
+                                    {'ScalerCropMaximum': (8, 16, 4056, 3040)}, {})
+        self.assertEqual(fov['status'], 'full')
+        cropped = capture.field_of_view({'ScalerCrop': (10, 396, 4052, 2280)}, {},
+                                        {'ScalerCrop': ((0, 0, 64, 64), (8, 16, 4056, 3040), None)})
+        self.assertEqual(cropped['status'], 'cropped')
+        self.assertAlmostEqual(cropped['height_coverage'], .75)
+        self.assertEqual(capture.field_of_view({}, {}, {})['status'], 'unverified')
+
+    def session(self, directory, hoop=False, encoder_error=False, capture_error=False,
+                scaler_crop=(10, 16, 4052, 3040), extra=()):
         args = capture.parse_args(['--output', str(Path(directory) / 'session'), '--seconds', '.06',
-                                   '--process-fps', '100'] + (['--hoop'] if hoop else []))
+                                   '--process-fps', '100'] + (['--hoop'] if hoop else []) + list(extra))
         camera = Mock()
-        camera.camera_properties = {'Model': 'simulated'}
+        camera.camera_properties = {'Model': 'simulated', 'ScalerCropMaximum': (8, 16, 4056, 3040)}
         camera.camera_controls = {'FrameDurationLimits': (20000, 1000000, 33333)}
         camera.camera_configuration.return_value = {'main': 'simulated'}
         # Simulate a proper planar YUV420 frame from the low-resolution stream.
-        yuv = np.full((540, 640), 128, dtype=np.uint8)
+        yuv = np.full((720, 640), 128, dtype=np.uint8)  # 640x480 lores, planar I420
         request = Mock()
         request.make_array.return_value = yuv
         clock = getattr(time, 'CLOCK_BOOTTIME', time.CLOCK_MONOTONIC)
-        request.get_metadata.side_effect = lambda: {'SensorTimestamp': int(time.clock_gettime(clock) * 1e9)}
+        request.get_metadata.side_effect = lambda: {'SensorTimestamp': int(time.clock_gettime(clock) * 1e9),
+                                                    'ScalerCrop': scaler_crop}
         camera.capture_request.side_effect = RuntimeError('CSI failure') if capture_error else lambda: request
         output = Mock()
         output.ptsoutput = io.StringIO()
@@ -133,6 +159,11 @@ class CaptureTests(unittest.TestCase):
             self.assertGreater(summary['processed_frames'], 0)
             self.assertEqual(summary['status'], 'completed')
             self.assertEqual(summary['requested_capture_fps'], 50)
+            config = camera.create_video_configuration.call_args.kwargs
+            self.assertEqual(config['main']['size'], (1280, 960))
+            self.assertEqual(config['lores']['size'], (640, 480))
+            self.assertEqual(config['sensor'], {'output_size': (2028, 1520), 'bit_depth': 10})
+            self.assertEqual(summary['field_of_view']['status'], 'full')
             camera.set_controls.assert_called_once_with({'FrameDurationLimits': (20000, 20000)})
             self.assertTrue(np.all(yuv == 128))
             request.release.assert_called()
@@ -156,6 +187,24 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(summary['status'], 'failed')
             camera.stop_recording.assert_called_once()
             camera.close.assert_called_once()
+
+    def test_cropped_sensor_stops_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            summary, camera, _, _, _, _, error = self.session(directory, scaler_crop=(10, 396, 4052, 2280))
+            self.assertIn('cropped the sensor', str(error))
+            self.assertEqual(summary['status'], 'failed')
+            self.assertEqual(summary['field_of_view']['status'], 'cropped')
+            camera.stop_recording.assert_called_once()
+            camera.close.assert_called_once()
+
+    def test_allow_crop_records_reduced_view(self):
+        with tempfile.TemporaryDirectory() as directory:
+            summary, _, _, _, _, _, error = self.session(
+                directory, scaler_crop=(10, 396, 4052, 2280),
+                extra=['--width', '1280', '--height', '720', '--allow-crop'])
+            self.assertIsNone(error)
+            self.assertEqual(summary['status'], 'completed')
+            self.assertAlmostEqual(summary['field_of_view']['height_coverage'], .75)
 
     def test_real_tracker_accepts_ring_then_withholds_on_blank(self):
         import cv2
