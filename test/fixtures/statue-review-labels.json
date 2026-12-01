@@ -1,0 +1,421 @@
+{
+ "video": "camera_results/underwater_test1.mp4",
+ "note": "One reviewer, thumbnails, development clip. Boxes come from the red threshold, so they measure the real/reflection decision, not segmentation. Frame 1442 has a visible real statue without a box.",
+ "frames": [
+  {
+   "frame": 10,
+   "real_box": [
+    672,
+    396,
+    910,
+    616
+   ]
+  },
+  {
+   "frame": 48,
+   "real_box": [
+    562,
+    590,
+    780,
+    720
+   ]
+  },
+  {
+   "frame": 87,
+   "real_box": [
+    444,
+    580,
+    678,
+    720
+   ]
+  },
+  {
+   "frame": 126,
+   "real_box": [
+    438,
+    582,
+    672,
+    720
+   ]
+  },
+  {
+   "frame": 164,
+   "real_box": [
+    250,
+    640,
+    492,
+    720
+   ]
+  },
+  {
+   "frame": 203,
+   "real_box": [
+    640,
+    508,
+    908,
+    720
+   ]
+  },
+  {
+   "frame": 242,
+   "real_box": null
+  },
+  {
+   "frame": 281,
+   "real_box": [
+    472,
+    668,
+    688,
+    720
+   ]
+  },
+  {
+   "frame": 319,
+   "real_box": [
+    964,
+    520,
+    1280,
+    720
+   ]
+  },
+  {
+   "frame": 358,
+   "real_box": [
+    532,
+    480,
+    778,
+    704
+   ]
+  },
+  {
+   "frame": 397,
+   "real_box": null
+  },
+  {
+   "frame": 436,
+   "real_box": [
+    434,
+    388,
+    716,
+    640
+   ]
+  },
+  {
+   "frame": 474,
+   "real_box": [
+    548,
+    502,
+    844,
+    720
+   ]
+  },
+  {
+   "frame": 513,
+   "real_box": [
+    432,
+    346,
+    690,
+    580
+   ]
+  },
+  {
+   "frame": 552,
+   "real_box": [
+    594,
+    624,
+    888,
+    720
+   ]
+  },
+  {
+   "frame": 590,
+   "real_box": [
+    1168,
+    656,
+    1280,
+    720
+   ]
+  },
+  {
+   "frame": 629,
+   "real_box": null
+  },
+  {
+   "frame": 668,
+   "real_box": null
+  },
+  {
+   "frame": 707,
+   "real_box": null
+  },
+  {
+   "frame": 745,
+   "real_box": [
+    512,
+    506,
+    696,
+    674
+   ]
+  },
+  {
+   "frame": 784,
+   "real_box": [
+    542,
+    360,
+    770,
+    552
+   ]
+  },
+  {
+   "frame": 823,
+   "real_box": [
+    0,
+    0,
+    176,
+    192
+   ]
+  },
+  {
+   "frame": 862,
+   "real_box": [
+    0,
+    370,
+    288,
+    662
+   ]
+  },
+  {
+   "frame": 900,
+   "real_box": [
+    338,
+    0,
+    596,
+    240
+   ]
+  },
+  {
+   "frame": 939,
+   "real_box": [
+    162,
+    48,
+    412,
+    262
+   ]
+  },
+  {
+   "frame": 978,
+   "real_box": [
+    314,
+    0,
+    540,
+    160
+   ]
+  },
+  {
+   "frame": 1016,
+   "real_box": [
+    86,
+    0,
+    498,
+    244
+   ]
+  },
+  {
+   "frame": 1055,
+   "real_box": [
+    0,
+    0,
+    338,
+    720
+   ]
+  },
+  {
+   "frame": 1094,
+   "real_box": null
+  },
+  {
+   "frame": 1133,
+   "real_box": [
+    0,
+    0,
+    836,
+    720
+   ]
+  },
+  {
+   "frame": 1171,
+   "real_box": null
+  },
+  {
+   "frame": 1210,
+   "real_box": [
+    264,
+    416,
+    472,
+    720
+   ]
+  },
+  {
+   "frame": 1249,
+   "real_box": [
+    0,
+    304,
+    110,
+    658
+   ]
+  },
+  {
+   "frame": 1288,
+   "real_box": [
+    644,
+    570,
+    920,
+    720
+   ]
+  },
+  {
+   "frame": 1326,
+   "real_box": null
+  },
+  {
+   "frame": 1365,
+   "real_box": [
+    516,
+    68,
+    858,
+    350
+   ]
+  },
+  {
+   "frame": 1404,
+   "real_box": [
+    464,
+    0,
+    720,
+    136
+   ]
+  },
+  {
+   "frame": 1442,
+   "real_box": null
+  },
+  {
+   "frame": 1481,
+   "real_box": null
+  },
+  {
+   "frame": 1520,
+   "real_box": null
+  },
+  {
+   "frame": 1559,
+   "real_box": null
+  },
+  {
+   "frame": 1597,
+   "real_box": null
+  },
+  {
+   "frame": 1636,
+   "real_box": null
+  },
+  {
+   "frame": 1675,
+   "real_box": null
+  },
+  {
+   "frame": 1714,
+   "real_box": null
+  },
+  {
+   "frame": 1752,
+   "real_box": null
+  },
+  {
+   "frame": 1791,
+   "real_box": null
+  },
+  {
+   "frame": 1830,
+   "real_box": null
+  },
+  {
+   "frame": 1868,
+   "real_box": null
+  },
+  {
+   "frame": 1907,
+   "real_box": null
+  },
+  {
+   "frame": 1946,
+   "real_box": null
+  },
+  {
+   "frame": 1985,
+   "real_box": null
+  },
+  {
+   "frame": 2023,
+   "real_box": null
+  },
+  {
+   "frame": 2062,
+   "real_box": [
+    204,
+    58,
+    612,
+    398
+   ]
+  },
+  {
+   "frame": 2101,
+   "real_box": [
+    222,
+    0,
+    636,
+    256
+   ]
+  },
+  {
+   "frame": 2140,
+   "real_box": [
+    0,
+    0,
+    432,
+    122
+   ]
+  },
+  {
+   "frame": 2178,
+   "real_box": null
+  },
+  {
+   "frame": 2217,
+   "real_box": [
+    304,
+    508,
+    696,
+    720
+   ]
+  },
+  {
+   "frame": 2256,
+   "real_box": [
+    876,
+    576,
+    1280,
+    720
+   ]
+  },
+  {
+   "frame": 2295,
+   "real_box": [
+    480,
+    496,
+    984,
+    720
+   ]
+  }
+ ]
+}
