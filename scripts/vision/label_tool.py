@@ -4,6 +4,7 @@
   select VIDEO SESSION_DIR   copy spread-out, distinct, sharper frames
   serve  SESSION_DIR         label at http://127.0.0.1:8090
   export OUT --train A B --val C [--test D]   whole sessions per split
+  trial  SESSION_DIR OUT     time-block split of ONE session: pipeline check only, not accuracy
 """
 
 import argparse
@@ -232,13 +233,27 @@ def handler(session, page, port):
     return Handler
 
 
-def export(output, splits):
+TRIAL_BLOCKS, TRIAL_VAL, TRIAL_GAP = 10, (2, 5, 8), 20
+
+
+def trial_split(number, last):
+    """'train', 'val' or None (inside a gap) for a frame number. Fixed, so it cannot be tuned to results."""
+    size = (last + 1) / TRIAL_BLOCKS
+    block = min(int(number / size), TRIAL_BLOCKS - 1)
+    for edge in range(1, TRIAL_BLOCKS):
+        differs = (edge - 1 in TRIAL_VAL) != (edge in TRIAL_VAL)
+        if differs and abs(number - edge * size) < TRIAL_GAP / 2:
+            return None
+    return 'val' if block in TRIAL_VAL else 'train'
+
+
+def export(output, splits, pick=None):
     used = [Path(s).resolve() for sessions in splits.values() for s in sessions]
-    if len(set(used)) != len(used):
+    if pick is None and len(set(used)) != len(used):
         raise ValueError('A session may appear in only one split')
     if not splits['train'] or not splits['val']:
         raise ValueError('Need at least one train and one val session')
-    for split in ('val', 'test'):
+    for split in ('val', 'test') if pick is None else ():
         for directory in splits[split]:
             info = Path(directory) / 'session.json'
             if info.exists() and json.loads(info.read_text()).get('bootstrap'):
@@ -256,6 +271,8 @@ def export(output, splits):
             for directory in sessions:
                 session = Session(directory)
                 for i, name in enumerate(session.names):
+                    if pick is not None and pick(name) != split:
+                        continue
                     label = session.load(i)
                     if label is None or not label['reviewed']:
                         counts[split]['unreviewed'] += 1
@@ -286,7 +303,7 @@ def export(output, splits):
         yaml = [f'{s}: images/{s}' for s in splits if splits[s]] + ['names:'] + [f'  {i}: {c}' for i, c in enumerate(CLASSES)]
         (output / 'data.yaml').write_text('\n'.join(yaml) + '\n')
         (output / 'reflections.json').write_text(json.dumps(reflections, indent=1) + '\n')
-        (output / 'summary.json').write_text(json.dumps(dict(counts=counts, sessions={k: [str(s) for s in v] for k, v in splits.items()}), indent=2) + '\n')
+        (output / 'summary.json').write_text(json.dumps(dict(trial_only=pick is not None, counts=counts, sessions={k: [str(s) for s in v] for k, v in splits.items()}), indent=2) + '\n')
     except BaseException:
         shutil.rmtree(output)  # created above by this call
         raise
@@ -308,6 +325,9 @@ def main(argv=None):
     p.add_argument('output', type=Path)
     for split in ('train', 'val', 'test'):
         p.add_argument(f'--{split}', nargs='+', type=Path, default=[])
+    p = commands.add_parser('trial')
+    p.add_argument('session', type=Path)
+    p.add_argument('output', type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == 'select':
@@ -317,6 +337,11 @@ def main(argv=None):
             server = ThreadingHTTPServer(('127.0.0.1', args.port), handler(Session(args.session), page, args.port))
             print(f'Label at http://127.0.0.1:{args.port} (Ctrl-C stops; labels save as you go)', flush=True)
             server.serve_forever()
+        elif args.command == 'trial':
+            number = lambda name: int(Path(name).stem.rsplit('-', 1)[1])
+            last = max(number(n) for n in Session(args.session).names)
+            counts = export(args.output, dict(train=[args.session], val=[args.session], test=[]), lambda n: trial_split(number(n), last))
+            print(json.dumps(counts, indent=2))
         else:
             print(json.dumps(export(args.output, dict(train=args.train, val=args.val, test=args.test)), indent=2))
     except KeyboardInterrupt:

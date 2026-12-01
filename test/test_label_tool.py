@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 
 import cv2
@@ -190,6 +191,23 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tool.export(self.root / 'out', dict(train=[train.directory], val=[empty.directory], test=[]))
         self.assertFalse((self.root / 'out').exists())
+
+    def test_trial_split_is_fixed_blocks_with_gaps(self):
+        split = [tool.trial_split(k, 999) for k in range(1000)]
+        self.assertEqual({split[k] for k in range(215, 285)}, {'val'})
+        self.assertEqual({split[k] for k in (*range(0, 190), *range(315, 485))}, {'train'})
+        train = [k for k in range(1000) if split[k] == 'train']
+        val = np.array([k for k in range(1000) if split[k] == 'val'])
+        self.assertGreaterEqual(min(np.abs(val - k).min() for k in train), tool.TRIAL_GAP - 1)
+
+    def test_trial_export_is_marked_and_allowed_for_bootstrap_only_via_trial(self):
+        boot = self.session('a', 10, bootstrap=True)
+        for k in range(10):
+            self.label(boot, k, hoop=k % 2 == 0)
+        with patch.object(tool, 'TRIAL_GAP', 0):
+            self.assertEqual(tool.main(['trial', str(boot.directory), str(self.root / 'out')]), 0)
+        self.assertTrue(json.loads((self.root / 'out/summary.json').read_text())['trial_only'])
+        self.assertEqual(len(list((self.root / 'out/images/val').iterdir())), 3)
 
     def test_server_serves_local_requests_only(self):
         session = self.session('a')
