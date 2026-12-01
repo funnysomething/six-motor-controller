@@ -1,6 +1,7 @@
 # Underwater vision redesign: Testudo detection and hoop pose
 
-Status: proposed, December 1, 2026. Only the recorder's full-FOV change (4.1) is implemented.
+Status: in progress, December 1, 2026. Implemented: the recorder's full-FOV change (4.1) and the
+first statue slice (step 2, results in 7.1). Nothing has run on the Pi.
 
 Supersedes the architecture in section 8 and the order of work in section 12 of the
 [production reference](underwater-vision-production-reference.md). That document's
@@ -354,11 +355,12 @@ vehicle's position comes from the three range sensors. So for every detection:
 2. **Predict reflections from real tracks.** Mirror each confirmed object in all three
    planes. A detection near a predicted image is labelled a reflection, even with no real
    object in view.
-3. **Check orientation.** Floor and surface images of the upright statue are upside down
-   relative to IMU gravity.
+3. **Check elevation.** Surface and floor images lie above the water or under the floor once
+   IMU attitude is known. Silhouette shape cannot tell upside-down images here: camera roll swamps it.
 4. **Pairs.** With two simultaneous matches, the nearer one is real. The virtual image is always
    farther, because the mirror is the perpendicular bisector between object and image. Compare only
-   unclipped sizes; frame 590 shows why.
+   unclipped sizes; frame 590 shows why. Looking along the tank, the left-wall image is also always
+   to the left of its object. Size, side and saturation agreed in all 74 unclipped pairs in the clip.
 5. **Saturation.** Reflections had lower saturation (medians 184 against 204 over 547 pairs).
    This is soft evidence only.
 
@@ -504,6 +506,26 @@ p95, sharpness. Alert on age above 150 ms or sharpness below the calibrated floo
 
 Steps 0–2 need no training. **Test early:** whether Picamera2 can decode the segmentation tensor
 next to recording. If not, fall back to YOLO11n detection plus mask-free rim search.
+
+### 7.1 Step 2 results
+
+Code: [underwater_vision/](../raspberry_pi/underwater_vision/), replayed with
+[statue_replay.py](../scripts/vision/statue_replay.py) on `underwater_test1.mp4`:
+
+| Measure | Result |
+| --- | ---: |
+| Frames confirmed / undecided / no statue proposal | 638 / 716 / 952 |
+| Reviewed frames: wrong confirmations | 0 of 60 |
+| Reviewed frames with a real statue: confirmed | 17 of 35 (49%) |
+| Confirmed-run frames inspected by eye, wrong | 0 of 77 |
+| Processing per frame (Mac CPU) | 0.6 ms median |
+
+No wrong confirmations were found, but **the 85% coverage half of the gate is not met**. A lone
+statue, or a pair touching the top of the frame, cannot start a confirmation without position and attitude.
+Rules 1–2 should supply that, so do not loosen the pair rule to raise the number. This is the
+development clip, reviewed by one person, and the review boxes come from the same red threshold; it is not
+held-out accuracy. Tank-frame classification is implemented and unit-tested but has not run on real
+sensor data.
 
 ## 8. Settled facts and open questions
 
