@@ -30,6 +30,9 @@ Open http://127.0.0.1:8090.
 - **Real or reflection:** every statue and hoop must be marked before saving. Label reflections too; use the
   "Reflection" setting rather than leaving them out.
 - **In front of hoop (4):** outline plants or anything covering the hoop, so its pixels leave the hoop masks.
+- **Ignore area (5):** outline a hoop that is too close or too cut off to fit. Export greys it out, so it counts neither as
+  hoop nor as background, and the frame's statue is kept. Use it sparingly; skip the frame if there is nothing else worth keeping.
+  Never save a visible hoop as an empty frame.
 - **Space** saves as reviewed and moves on. Saving an empty frame makes it a reviewed negative. **X** skips a frame you cannot judge.
 
 Keys: A/D back and next, Z undo a point. Unsaved changes are kept only until you leave the frame (you are asked first).

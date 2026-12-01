@@ -154,6 +154,30 @@ class StorageTests(unittest.TestCase):
         self.assertIn('3: hoop_opening', (self.root / 'out/data.yaml').read_text())
         self.assertNotIn(str(self.root), (self.root / 'out/data.yaml').read_text())
 
+    def test_ignored_area_is_greyed_out_and_not_a_negative(self):
+        train, val = self.session('a', 2), self.session('b')
+        area = [[200, 100], [440, 100], [440, 400], [200, 400]]
+        statue = dict(polygon=[[20, 20], [300, 20], [300, 200], [20, 200]], reflection=False)
+        self.label(train, 0, hoop=False, ignore=[area], statues=[statue])
+        self.label(train, 1, hoop=False, ignore=[area])
+        self.label(val, 0)
+        counts = tool.export(self.root / 'out', dict(train=[train.directory], val=[val.directory], test=[]))['train']
+        self.assertEqual((counts['images'], counts['negatives'], counts['with_ignored_area'], counts['testudo']), (2, 0, 2, 1))
+        image = cv2.imread(str(self.root / 'out/images/train/a-000000.jpg'))
+        self.assertLess(np.abs(image[150:350, 220:420].astype(int) - 114).max(), 12)
+        self.assertEqual((image[420:, :] == cv2.imread(str(train.directory / 'frames/a-000000.jpg'))[420:, :]).mean() > .5, True)
+        values = np.array((self.root / 'out/labels/train/a-000000.txt').read_text().split()[1:], float).reshape(-1, 2) * (640, 480)
+        self.assertFalse((fill(values, (480, 640)) & fill(area, (480, 640)))[105:395, 205:435].any())
+
+    def test_labels_from_before_ignore_still_export(self):
+        train, val = self.session('a'), self.session('b')
+        for session in (train, val):
+            self.label(session, 0)
+            label = session.load(0)
+            del label['ignore']
+            session.path(0).write_text(json.dumps(label))
+        self.assertEqual(tool.export(self.root / 'out', dict(train=[train.directory], val=[val.directory], test=[]))['train']['hoop_opening'], 1)
+
     def test_export_refuses_leaks_and_cleans_up(self):
         train, boot = self.session('a'), self.session('b', bootstrap=True)
         self.label(train, 0)

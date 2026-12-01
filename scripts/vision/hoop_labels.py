@@ -122,17 +122,31 @@ def frame_objects(label, size):
     """[(class, polygon, is_reflection)] for a saved label."""
     camera = Camera(label['focal'], label['focal'], size[0] / 2, size[1] / 2, tuple(size))
     objects = []
+    hidden = np.zeros((size[1], size[0]), bool)
+    for area in label.get('ignore', []):
+        hidden |= fill(area, hidden.shape)
     for statue in label['statues']:
-        polygon = mask_polygon(fill(statue['polygon'], (size[1], size[0])))
+        polygon = mask_polygon(fill(statue['polygon'], hidden.shape) & ~hidden)
         if polygon is not None:
             objects.append(('testudo', polygon, bool(statue['reflection'])))
     for hoop in label['hoops']:
         pose = HoopPose(tuple(hoop['center']), hoop['yaw'], hoop['elevation'])
         for name, mask in hoop_masks(pose, hoop['depth'], camera, label.get('erase', [])).items():
-            polygon = mask_polygon(mask, 200)
+            polygon = mask_polygon(mask & ~hidden, 200)
             if polygon is not None:
                 objects.append((name, polygon, bool(hoop['reflection'])))
     return objects
+
+
+IGNORE_GREY = 114  # the same grey Ultralytics uses to pad images
+
+
+def paint_ignored(image, label):
+    """Grey out areas that must count neither as hoop nor as background."""
+    image = image.copy()
+    for area in label.get('ignore', []):
+        image[fill(area, image.shape[:2])] = IGNORE_GREY
+    return image
 
 
 def yolo_lines(objects, size):

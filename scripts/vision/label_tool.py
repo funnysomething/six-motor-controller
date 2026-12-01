@@ -22,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from raspberry_pi.underwater_vision import classify_pairs, detect_statues  # noqa: E402
 from raspberry_pi.underwater_vision.hoop import Camera, HoopModel, HoopPose, rims  # noqa: E402
 from raspberry_pi.underwater_vision.statue import StatueConfig, red_mask  # noqa: E402
-from scripts.vision.hoop_labels import (CLASSES, fit_clicks, frame_objects, mask_polygon, snap,  # noqa: E402
-                                        yolo_lines)
+from scripts.vision.hoop_labels import (CLASSES, fit_clicks, frame_objects, mask_polygon, paint_ignored,  # noqa: E402
+                                        snap, yolo_lines)
 
 DEFAULT_FOCAL = 980.  # at 1280 px width
 
@@ -103,7 +103,7 @@ class Session:
                 outline = cv2.approxPolyDP(polygon.astype(np.int32)[:, None], 2, True)[:, 0]
                 if len(outline) >= 3:
                     statues.append(dict(polygon=outline.tolist(), reflection=dict(real=False, reflection=True).get(kind)))
-        return dict(statues=statues, hoops=[], erase=[], focal=DEFAULT_FOCAL * image.shape[1] / 1280, reviewed=False)
+        return dict(statues=statues, hoops=[], erase=[], ignore=[], focal=DEFAULT_FOCAL * image.shape[1] / 1280, reviewed=False)
 
     def fit(self, data):
         index = self.index(data['index'])
@@ -132,7 +132,8 @@ class Session:
                                  elevation=number(h['elevation'], -90, 90), depth=number(h['depth'], .02, .3),
                                  reflection=decided(h['reflection']), near=polygon(h['near'], 0), far=polygon(h['far'], 0))
                             for h in data['hoops']],
-                     erase=[polygon(p, 3) for p in data['erase']])
+                     erase=[polygon(p, 3) for p in data['erase']],
+                     ignore=[polygon(p, 3) for p in data.get('ignore', [])])
         if any(len(h['center']) != 3 for h in label['hoops']):
             raise ValueError('Bad hoop center')
         path = self.path(index)
@@ -203,6 +204,7 @@ def handler(session, page, port):
                 elif url.path == '/api/label':
                     i = index()
                     label = session.load(i) or session.propose(i)
+                    label.setdefault('ignore', [])  # labels saved by earlier versions
                     h, w = session.image(i).shape[:2]
                     camera = Camera(label['focal'], label['focal'], w / 2, h / 2, (w, h))
                     for hoop in label['hoops']:
@@ -250,7 +252,7 @@ def export(output, splits):
                 continue
             (output / 'images' / split).mkdir(parents=True)
             (output / 'labels' / split).mkdir(parents=True)
-            counts[split] = dict(images=0, negatives=0, unreviewed=0, skipped=0, **{c: 0 for c in CLASSES})
+            counts[split] = dict(images=0, negatives=0, with_ignored_area=0, unreviewed=0, skipped=0, **{c: 0 for c in CLASSES})
             for directory in sessions:
                 session = Session(directory)
                 for i, name in enumerate(session.names):
@@ -267,11 +269,16 @@ def export(output, splits):
                     image = session.image(i)
                     size = image.shape[1], image.shape[0]
                     objects = frame_objects(label, size)
-                    shutil.copy2(session.directory / 'frames' / name, target)
+                    if label.get('ignore'):
+                        cv2.imwrite(str(target), paint_ignored(image, label), [cv2.IMWRITE_JPEG_QUALITY, 95])
+                    else:
+                        shutil.copy2(session.directory / 'frames' / name, target)
                     (output / 'labels' / split / (Path(name).stem + '.txt')).write_text('\n'.join(yolo_lines(objects, size)) + ('\n' if objects else ''))
                     reflections[f'{split}/{name}'] = [r for _, _, r in objects]
                     counts[split]['images'] += 1
-                    counts[split]['negatives'] += not objects
+                    # A greyed-out hoop is not evidence of an empty scene.
+                    counts[split]['negatives'] += not objects and not label.get('ignore')
+                    counts[split]['with_ignored_area'] += bool(label.get('ignore'))
                     for c, _, _ in objects:
                         counts[split][c] += 1
             if not counts[split]['images']:
