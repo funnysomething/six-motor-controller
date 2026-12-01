@@ -1,7 +1,8 @@
 # Underwater vision redesign: Testudo detection and hoop pose
 
 Status: in progress, December 1, 2026. Implemented: the recorder's full-FOV change (4.1) and the
-first statue slice (step 2, results in 7.1). Nothing has run on the Pi.
+first statue slice (step 2, results in 7.1) and an offline hoop pose solver (part of step 6, 7.2).
+Nothing has run on the Pi.
 
 Supersedes the architecture in section 8 and the order of work in section 12 of the
 [production reference](underwater-vision-production-reference.md). That document's
@@ -527,6 +528,30 @@ development clip, reviewed by one person, and the review boxes come from the sam
 held-out accuracy. Tank-frame classification is implemented and unit-tested but has not run on real
 sensor data.
 
+### 7.2 Hoop pose results
+
+Code: [hoop.py](../raspberry_pi/underwater_vision/hoop.py) (solver),
+[hoop_tracker.py](../raspberry_pi/underwater_vision/hoop_tracker.py),
+[hoop_pose_replay.py](../scripts/vision/hoop_pose_replay.py) and the ray-traced benchmark
+[hoop_synthetic.py](../scripts/vision/hoop_synthetic.py).
+
+| Test | Result |
+| --- | --- |
+| Synthetic, 13 px edges, 150 scenes (before the paper and edge-on gates) | 149 trusted, 0 wrong; axis error 0.11° median, 0.99° p95; lateral 0.92 mm p95 |
+| Synthetic, fresh seeds before those gates | 1 wrong of 772 trusted |
+| Synthetic, fresh seed with those gates | 0 wrong of 370 trusted |
+| Synthetic, 40% contrast (before those gates) | 72 of 150 trusted, 0 wrong: it withholds |
+| Frame 978, 60 perturbed starts (before those gates) | 60 of 60 converge within about 0.6° and 2 mm laterally of the hand fit |
+| `underwater_test1`, automatic search every 10 frames | 31 confirmed, only in the two runs 960–999 and 1350–1355; all 8 sampled frames on the hoop |
+| Band depth, 29 frames, six focal lengths | Best at 100–118 mm; 76 mm fits badly (support 0.53 against 0.85) |
+
+"Wrong" means over 5° of axis or 15 mm of lateral error. **The first version of the automatic search locked onto poles, cabinets and glare in most
+of 230 confirmed frames.** Requiring rims that are not edge-on, a neutral smooth band and three valid frames removed them, but
+those gates were chosen on this clip, so false-lock rates elsewhere are unknown. Coverage is low: the hoop is visible
+in roughly 35 of 60 sampled frames. Run 1350–1355 drifts 10° in yaw while clipped, so treat it as doubtful.
+No real frame has an independently measured pose, range is uncalibrated, and the search takes about a second per frame on a
+Mac. The learned regions (4.2) are still needed to start the solver. Following one hoop takes about 12 ms on a Mac (single start, synthetic).
+
 ## 8. Settled facts and open questions
 
 Settled on December 1, 2026:
@@ -544,7 +569,7 @@ Settled on December 1, 2026:
 
 Still open:
 
-- Exact band depth: 112 mm (4.4 in) from the fit, to be confirmed with a ruler.
+- Exact band depth: about 110 mm (4.3 in) from 29 fitted frames, to be confirmed with a ruler.
 
 ## 9. Revisit when
 
