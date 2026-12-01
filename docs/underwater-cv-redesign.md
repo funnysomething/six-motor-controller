@@ -438,7 +438,7 @@ stopped camera cannot leave an old command active. Angles are vehicle-frame, in 
 | N | Plants, blue wall, people, red clutter, no target | Negatives, ≥30% |
 | S | Rendered cylinder on tank frames, real blur and noise | Pretraining for rim borders |
 
-Labelling is cheap: red masks pre-label the statue, and about 12 rim clicks fit a cylinder
+The [labelling tool](underwater-labelling.md) is built. Labelling is cheap: red masks pre-label the statue, and about 12 rim clicks fit a cylinder
 that generates all three hoop masks. A person reviews everything. Do not use horizontal flips as statue
 evidence of left/right handedness. Collect U1–U3 **after** 4.1, or the labels
 describe a camera you no longer have. Log range readings with every session.

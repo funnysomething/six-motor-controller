@@ -45,7 +45,7 @@ def render(pose, camera, model=HoopModel(), rng=None, blur=2., noise=2., clutter
         dn = np.einsum('ijk,k->ij', d, n)
         dp = d - dn[..., None] * n
         cp = c - (c @ n) * n
-        a, b, e = (dp ** 2).sum(-1), np.einsum('ijk,k->ij', dp, cp), cp @ cp - model.radius ** 2
+        a, b, e = np.maximum((dp ** 2).sum(-1), 1e-12), np.einsum('ijk,k->ij', dp, cp), cp @ cp - model.radius ** 2
         root = np.sqrt(np.maximum(b * b - a * e, 0))
         done = np.zeros((h, w), bool)
         for t, color, sign in (((b - root) / a, outside, -1), ((b + root) / a, inside, 1)):
