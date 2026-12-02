@@ -1,0 +1,7 @@
+{
+  "data": "trial/data.yaml",
+  "trial_only": true,
+  "weights": "yolo11n.pt",
+  "epochs": 150,
+  "imgsz": 640
+}

@@ -62,7 +62,7 @@ def predictions(result, shape):
 
 
 def rates(total):
-    hit, miss, false = total
+    hit, miss, false = (int(v) for v in total)
     return dict(found=hit, missed=miss, false=false, recall=round(hit / max(hit + miss, 1), 3),
                 precision=round(hit / max(hit + false, 1), 3))
 
@@ -135,7 +135,7 @@ def main(argv=None):
                 if fit is not None and fit.accepted:
                     error = min(axis_error_deg(fit.pose, t) for t in truths)
                     pose['solver_accepted'] += 1
-                    pose['axis_valid'] += fit.axis_valid
+                    pose['axis_valid'] += bool(fit.axis_valid)
                     pose['axis_error_deg'].append(round(error, 1))
                     pose['axis_errors_over_10'] += error > 10
             elif hoop_free and not label['hoops'] and not label.get('ignore'):

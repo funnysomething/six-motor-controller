@@ -1,6 +1,6 @@
 # Underwater vision redesign: Testudo detection and hoop pose
 
-Status: in progress, December 1, 2026. Implemented: the recorder's full-FOV change (4.1) and the
+Status: in progress, December 1, 2026. A trial segmentation model is trained (7.3). Implemented: the recorder's full-FOV change (4.1) and the
 first statue slice (step 2, results in 7.1) and an offline hoop pose solver (part of step 6, 7.2).
 Nothing has run on the Pi.
 
@@ -551,6 +551,31 @@ those gates were chosen on this clip, so false-lock rates elsewhere are unknown.
 in roughly 35 of 60 sampled frames. Run 1350–1355 drifts 10° in yaw while clipped, so treat it as doubtful.
 No real frame has an independently measured pose, range is uncalibrated, and the search takes about a second per frame on a
 Mac. The learned regions (4.2) are still needed to start the solver. Following one hoop takes about 12 ms on a Mac (single start, synthetic).
+
+### 7.3 Trial segmentation model
+
+YOLO11n-seg, started from `yolo11n.pt`, trained 150 epochs on the 200 labelled practice frames
+([train_seg.py](../testudo_training/train_seg.py)). **Train and validation come from the same recording**, split into fixed
+time blocks with 2 s gaps, and the best epoch was chosen on that validation set. These numbers check the pipeline; they are
+not accuracy on new footage. Weights and scores: [underwater_seg_trial](../testudo_training/runs/underwater_seg_trial/).
+
+| Validation, 52 frames | Result |
+| --- | --- |
+| Statue masks (real and reflected) | 38 of 39 found, 2 false; median IoU 0.97 |
+| Hoop inside / opening masks | 19 of 24 and 17 of 23 found; median IoU 0.88 and 0.87 |
+| Hoop outside masks | 10 of 21 found; median IoU 0.45 (weakest class) |
+| Empty scenes (13) | No hoop or statue predicted; the old YOLO26n fired on 6 |
+| Statue boxes, same frames | New model 38/39; colour 39/39; old YOLO26n 16/39 with 17 false |
+| Real hoops that gave a solver start | 13 of 18; 3 accepted, all within 3.3° of the clicked label, none wrong |
+| Hoop-free frames accepted by the solver | 0 of 24 |
+
+The colour score is not independent: the statue labels started from the same red filter.
+
+**The solver, not the network, limits hoop pose.** Started from the labelled poses themselves, it accepts only 7 of these 18
+hoops, mostly because under 35% of the rim is in frame. Where both pass, network starts are within about 3° of the label.
+The model misses most upside-down floor reflections of the hoop, and the outside and opening masks sometimes spill into the background.
+Next: judge arc coverage against the rim that is in frame and let covariance decide axis validity; label more
+floor reflections; then export to IMX500 and time it on the Pi.
 
 ## 8. Settled facts and open questions
 

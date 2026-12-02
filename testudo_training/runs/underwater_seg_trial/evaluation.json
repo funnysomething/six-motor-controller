@@ -1,0 +1,80 @@
+{
+  "model": "runs/trial/weights/best.pt",
+  "split": "val",
+  "conf": 0.4,
+  "trial_only": true,
+  "masks_at_iou_50": {
+    "testudo": {
+      "found": 38,
+      "missed": 1,
+      "false": 2,
+      "recall": 0.974,
+      "precision": 0.95,
+      "median_iou": 0.968
+    },
+    "hoop_inside": {
+      "found": 19,
+      "missed": 5,
+      "false": 5,
+      "recall": 0.792,
+      "precision": 0.792,
+      "median_iou": 0.877
+    },
+    "hoop_outside": {
+      "found": 10,
+      "missed": 11,
+      "false": 1,
+      "recall": 0.476,
+      "precision": 0.909,
+      "median_iou": 0.446
+    },
+    "hoop_opening": {
+      "found": 17,
+      "missed": 6,
+      "false": 2,
+      "recall": 0.739,
+      "precision": 0.895,
+      "median_iou": 0.874
+    }
+  },
+  "statue_boxes_at_iou_50": {
+    "colour": {
+      "found": 39,
+      "missed": 0,
+      "false": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    "old_detector": {
+      "found": 16,
+      "missed": 23,
+      "false": 17,
+      "recall": 0.41,
+      "precision": 0.485
+    }
+  },
+  "empty_scenes": {
+    "frames": 13,
+    "model_frames_with_hoop": 0,
+    "model_frames_with_statue": 0,
+    "colour_frames": 0,
+    "baseline_frames": 6
+  },
+  "hoop_pose": {
+    "labelled_real_hoops": 18,
+    "regions_found": 16,
+    "started": 13,
+    "solver_accepted": 3,
+    "axis_valid": 3,
+    "axis_error_deg": [
+      1.4,
+      0.6,
+      3.3
+    ],
+    "axis_errors_over_10": 0,
+    "frames_without_hoop": 24,
+    "accepted_without_hoop": 0,
+    "axis_valid_without_hoop": 0
+  },
+  "note": "Statue counts include reflections. Pose errors are against clicked labels at an assumed focal length, not measured truth."
+}
