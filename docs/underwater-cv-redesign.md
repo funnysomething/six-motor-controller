@@ -600,6 +600,39 @@ On the full `underwater_test1` replay with the trial model, confirmed hoop frame
 to 310. Every fourth rim frame was checked by eye, and no confirmed lock is off the real hoop. Candidates do appear on the hoop's reflection in
 the left wall (frames 1520–1536): hoop reflections are not yet rejected (4.5 rules 1–2).
 
+### 7.5 Old system against new, same frames
+
+Scored on your labelled practice frames by [compare_systems.py](underwater-cv-redesign/analysis/compare_systems.py)
+([per-frame results](underwater-cv-redesign/compare_systems.json)). Validation blocks (55 frames) were never trained on;
+"all" (198 frames) includes frames the new model trained on. Old: YOLO26n `testudo-3`, following its most confident box,
+and the ellipse hoop tracker's logged output. New: the red statue tracker, the trial segmentation model and the
+cylinder solver, each frame on its own (no tracking history for the hoop).
+
+| Statue, frames with a real statue | Old, conf 0.25 | Old, conf 0.5 | New red tracker |
+| --- | ---: | ---: | ---: |
+| Validation: follows the real statue | 19 of 25 | 17 of 25 | 11 of 25 |
+| Validation: follows something else | 8 of 55 frames | 4 | **0** |
+| All: follows the real statue | 81 of 112 | 63 | 61 |
+| All: follows something else | 24 of 198 frames | 16 | **0** |
+| Frames with no statue: any box at all (validation / all) | 8 of 23 / 22 of 79 | 4 / 15 | 0 / 0 |
+
+The segmentation model detects statues, real and reflected, without deciding which is real: 42 of 43 in validation,
+3 false. Wiring it into the reflection rules is not done yet.
+
+| Hoop | Old ellipse tracker | New model + solver |
+| --- | ---: | ---: |
+| Validation hoop frames with a position | 0 of 20 | 5 of 20 |
+| Validation: axis trusted | 0 | 3 (median 1.7°, max 3.3° from label) |
+| All hoop frames with a position / axis | 0 / 0 of 73 | 24 / 8 (axis max 6.6° from label) |
+| Hoop-free frames accepted (validation / all) | 0 / 0 | 0 / 0 |
+| Whole clip, 2,306 frames, with tracking | 0 accepted | 107 confirmed, 310 candidate |
+
+Median time per frame on a Mac: old YOLO26n 14.5 ms, segmentation 18.3 ms, red tracker 1.4 ms (Pi times unmeasured).
+
+The old detector follows the real statue more often but follows something else in about one frame in seven. The new
+red tracker never did, at the cost of withholding more often, which is the rule in 1.2. Lateral hoop errors against the labels
+(median 17 mm in validation) mostly reflect uncalibrated range and clicked labels, not measured truth. All of this is one recording.
+
 ## 8. Settled facts and open questions
 
 Settled on December 1, 2026:
