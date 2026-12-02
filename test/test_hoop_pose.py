@@ -6,7 +6,7 @@ import unittest
 import cv2
 import numpy as np
 
-from raspberry_pi.underwater_vision.hoop import (Camera, HoopModel, HoopPose, axis_error_deg, far_rim_visible,
+from raspberry_pi.underwater_vision.hoop import (Camera, FitConfig, HoopModel, HoopPose, axis_error_deg, far_rim_visible,
                                                  fit_hoop, rims)
 from raspberry_pi.underwater_vision.hoop_tracker import HoopTracker
 from scripts.vision.hoop_synthetic import perturb, render
@@ -55,6 +55,21 @@ class HoopFitTests(unittest.TestCase):
         self.assertTrue(fit.accepted, fit.reasons)
         self.assertLess(fit.near_arc, 1.)
         self.assertLess(axis_error_deg(fit.pose, pose), 3)
+
+    def test_mostly_out_of_frame_hoop_is_accepted_and_axis_trusted_only_with_long_arcs(self):
+        # Centre at the frame corner: under 40% of the near rim is visible.
+        pose = HoopPose((.33, .2, .55), 30., 3.)
+        fit = fitted(pose, HoopPose((.335, .205, .56), 34., 5.))
+        self.assertTrue(fit.accepted, fit.reasons)
+        self.assertLess(fit.near_arc, .4)
+        self.assertLess(np.linalg.norm(np.subtract(fit.pose.center, pose.center)), .015)
+        if fit.axis_valid:
+            self.assertLess(axis_error_deg(fit.pose, pose), 2)
+        strict = FitConfig(min_axis_near_span=.99)
+        image = render(pose, CAMERA, rng=np.random.default_rng(1))
+        short = fit_hoop(image, HoopPose((.335, .205, .56), 34., 5.), CAMERA, config=strict)
+        self.assertTrue(short.accepted and not short.axis_valid)
+        self.assertIn('axis_uncertain', short.reasons)
 
     def test_hoop_darker_or_brighter_than_wall(self):
         for color in ((110, 115, 108), (238, 240, 239)):

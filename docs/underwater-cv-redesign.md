@@ -577,6 +577,29 @@ The model misses most upside-down floor reflections of the hoop, and the outside
 Next: judge arc coverage against the rim that is in frame and let covariance decide axis validity; label more
 floor reflections; then export to IMX500 and time it on the Pi.
 
+### 7.4 Solver: cut-off hoops
+
+Rim coverage was counted against the whole circle, so a hoop partly out of frame failed even when every visible
+edge fitted. Coverage now counts only the in-frame part of each rim that should be visible (at least 60% near, 50% far),
+plus a minimum angular spread (25% and 20% of the circle) so a short arc cannot decide the pose alone.
+The axis is trusted only with longer arcs (35% near, 30% far): on real frames, quarter-circle arcs gave outlines on
+the same edges whose axes differed by up to 14°.
+
+| Check | Before | After |
+| --- | ---: | ---: |
+| Synthetic cut-off hoops, held-out seeds: accepted | 169 | 210 |
+| Same: wrong (over 5° or 15 mm) | 0 | 0 |
+| Real hoops, started from your labels: accepted (train / validation blocks) | 19 / 7 | 28 / 11 |
+| Real hoops: axis trusted, all 73 | not measured | 19, none over 4° from the label |
+| Random starts on hoop-free real frames: accepted | not run | 0 of 1,140 |
+
+The real-frame comparison is against clicked labels at an assumed focal length, so differences of a few degrees are
+within label error. A range cutoff for trusting the axis is written but switched off (`min_axis_range`) until range is calibrated.
+
+On the full `underwater_test1` replay with the trial model, confirmed hoop frames rose from 89 to 107 and candidates from 150
+to 310. Every fourth rim frame was checked by eye, and no confirmed lock is off the real hoop. Candidates do appear on the hoop's reflection in
+the left wall (frames 1520–1536): hoop reflections are not yet rejected (4.5 rules 1–2).
+
 ## 8. Settled facts and open questions
 
 Settled on December 1, 2026:

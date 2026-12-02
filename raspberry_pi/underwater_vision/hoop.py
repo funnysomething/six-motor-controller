@@ -80,8 +80,20 @@ class FitConfig:
     huber_px: float = 3.
     inlier_px: float = 5.
     max_rms_px: float = 4.
-    min_near_arc: float = .35
-    min_far_arc: float = .2
+    # Coverage counts only the part of each rim that is in frame and should be visible, so a clipped
+    # hoop is not rejected for what the camera cannot see. The spread keeps a short arc from deciding the pose.
+    min_near_framed: float = .6
+    min_far_framed: float = .5
+    min_near_span: float = .25
+    min_far_span: float = .2
+    # Trusting the axis needs longer arcs: on real frames, arcs spanning about a quarter of the rim
+    # gave outlines on the same edges with axes up to 14 degrees apart.
+    min_axis_near_span: float = .35
+    min_axis_far_span: float = .3
+    near_range: float = .35  # closer than this the phase is NEAR (redesign 4.4)
+    # Closer than this the axis is not trusted. Off until underwater calibration makes range metric;
+    # on uncalibrated real frames a 0.35 m cutoff only removed axes that agreed with the labels.
+    min_axis_range: float = 0.
     min_visible: int = 20
     max_axis_sigma_deg: float = 4.
     min_support: float = .8        # 675 hoop-free trials on underwater_test1 peaked at .79
@@ -174,6 +186,15 @@ def image_gradient(image, config=FitConfig()):
     return cv2.Sobel(gray, cv2.CV_32F, 1, 0) / 8, cv2.Sobel(gray, cv2.CV_32F, 0, 1) / 8
 
 
+def arc_span(hit):
+    """Fraction of the circle spanned by supported angles: 1 minus the largest unsupported gap."""
+    if not hit.any():
+        return 0.
+    angles = np.nonzero(hit)[0]
+    gaps = np.diff(np.append(angles, angles[0] + len(hit)))
+    return float(1 - (gaps.max() - 1) / len(hit))
+
+
 def _refine(gradient, vector, camera, model, config):
     vector = np.array(vector, float)
     last = None
@@ -243,7 +264,11 @@ def _refine(gradient, vector, camera, model, config):
     j = jac[inlier]
     # Neighbouring samples share blur and bias: count one independent sample per four.
     covariance = np.linalg.pinv(j.T @ j) * max(rms, .5) ** 2 * 4
+    rim = [slice(0, 64), slice(64, 128)]
+    framed = [max(int(expected[r].sum()), 1) for r in rim]
     return dict(vector=vector, cost=cost, rms=rms, near=float(inlier[:64].sum() / 64), far=float(inlier[64:].sum() / 64),
+                near_framed=float(inlier[rim[0]].sum() / framed[0]), far_framed=float(inlier[rim[1]].sum() / framed[1]),
+                near_span=arc_span(inlier[rim[0]]), far_span=arc_span(inlier[rim[1]]),
                 support=float(inlier.sum() / max(expected.sum(), 1)), sigma=np.sqrt(np.maximum(np.diag(covariance), 0)))
 
 
@@ -299,9 +324,9 @@ def fit_hoop(image, start, camera, model=HoopModel(), config=FitConfig(), acquir
     reasons = []
     if best['rms'] > config.max_rms_px:
         reasons.append('residual')
-    if best['near'] < config.min_near_arc:
+    if best['near_framed'] < config.min_near_framed or best['near_span'] < config.min_near_span:
         reasons.append('near_arc')
-    if best['far'] < config.min_far_arc:
+    if best['far_framed'] < config.min_far_framed or best['far_span'] < config.min_far_span:
         reasons.append('far_arc')
     if best['support'] < config.min_support:
         reasons.append('unsupported')
@@ -315,14 +340,15 @@ def fit_hoop(image, start, camera, model=HoopModel(), config=FitConfig(), acquir
     accepted = not reasons
     axis_sigma = math.degrees(float(max(best['sigma'][3:])))
     axis_valid = accepted and alternative is None and axis_sigma <= config.max_axis_sigma_deg and \
-        best['support'] >= config.min_axis_support
+        best['support'] >= config.min_axis_support and best['near_span'] >= config.min_axis_near_span and \
+        best['far_span'] >= config.min_axis_far_span and np.linalg.norm(pose.center) >= config.min_axis_range
     if accepted and alternative is not None:
         reasons.append('ambiguous_axis')
     elif accepted and not axis_valid:
         reasons.append('axis_uncertain')
     if not accepted:
         phase = 'SEARCH'
-    elif np.linalg.norm(pose.center) < .35:
+    elif np.linalg.norm(pose.center) < config.near_range:
         phase = 'NEAR'
     else:
         phase = 'FAR' if best['near'] >= .5 and best['far'] >= .25 else 'CLIPPED'
@@ -342,7 +368,7 @@ def search_hoop(image, camera, model=HoopModel(), config=FitConfig(), keep=4):
     found = []
     for x, y, z, yaw in SEARCH_GRID:
         result = _refine(gradient, HoopPose((x * z, y * z, z), yaw, 0.).vector(), camera, model, coarse)
-        if result is not None and result['near'] >= config.min_near_arc and result['far'] >= config.min_far_arc:
+        if result is not None and result['near_framed'] >= config.min_near_framed and result['far_framed'] >= config.min_far_framed:
             found.append(result)
     found.sort(key=lambda r: -r['support'])
     fits = []
