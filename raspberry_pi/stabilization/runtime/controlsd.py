@@ -205,13 +205,16 @@ class Runtime:
 
 
 MAX_PUSH_DOWN_N = 1.0
+# The four vertical thrusters give about 1.7 N together at the 50% limit;
+# this leaves some for holding level.
+MAX_PUSH_UP_N = 1.4
 
 
 def build_mission(params, args):
     stab = Stabilizer(params)
     plan = RunPlan(hold_height_m=args.hold_height, hold_seconds=args.hold_seconds,
                    start_delay_s=args.start_delay, use_sonar=not args.no_sonar,
-                   push_down_N=args.push_down)
+                   push_down_N=args.push_down - args.push_up)
     if args.no_sonar:
         # The no-sonar hold is a hand and bench test: tilting it past 30 deg is
         # part of the test, so tilt does not abort it.
@@ -242,6 +245,9 @@ def main(argv=None):
                         help="accept unverified calibration; only together with --dry-run")
     parser.add_argument("--no-sonar", action="store_true",
                         help="hold mode without sonar: hold roll, pitch and heading only; the vehicle floats")
+    parser.add_argument("--push-up", type=float, default=0.0,
+                        help=f"with --no-sonar, a fixed upward push in newtons for a vehicle that sinks, "
+                             f"at most {MAX_PUSH_UP_N}")
     parser.add_argument("--push-down", type=float, default=0.0,
                         help=f"with --no-sonar, a fixed downward push in newtons, at most {MAX_PUSH_DOWN_N}")
     parser.add_argument("--bus", type=int, default=1)
@@ -255,8 +261,12 @@ def main(argv=None):
         parser.error("--mode dive needs --dive-output")
     if args.no_sonar and args.mode == "dive":
         parser.error("--no-sonar works only with --mode hold: the dive needs the sonars")
-    if args.push_down and not args.no_sonar:
-        parser.error("--push-down needs --no-sonar")
+    if (args.push_down or args.push_up) and not args.no_sonar:
+        parser.error("--push-down and --push-up need --no-sonar")
+    if args.push_down and args.push_up:
+        parser.error("give --push-down or --push-up, not both")
+    if not 0 <= args.push_up <= MAX_PUSH_UP_N:
+        parser.error(f"--push-up must be between 0 and {MAX_PUSH_UP_N} N")
     if not 0 <= args.push_down <= MAX_PUSH_DOWN_N:
         parser.error(f"--push-down must be between 0 and {MAX_PUSH_DOWN_N} N")
 

@@ -191,7 +191,7 @@ class Supervisor:
         if elapsed >= self.plan.hold_seconds:
             self._enter(DONE, now, "hold complete")
         if not self.plan.use_sonar and self.plan.push_down_N:
-            # Body Z points down: a fixed push against the net buoyancy.
+            # Body Z points down: positive pushes down, negative (--push-up) pushes up.
             return np.array([0, 0, self.plan.push_down_N, 0, 0, 0])
         return None
 
