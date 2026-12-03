@@ -487,6 +487,12 @@ After `arm`, the vehicle waits 5 s, measures gyro bias for 10 s while floating, 
 
 It needs only the IMU calibration and the motor map. After the surface calibration it goes straight to HOLD and keeps roll, pitch and heading. It does not hold position or depth, and it skips the sonar checks; it does not abort on tilt either, so it can be tipped by hand. The IMU, ESP32, overrun and leak checks still abort, and so does the stall check: tilt held outside 2 deg for 5 s without improving stops the motors. It does not cancel buoyancy, so a positively buoyant vehicle stays at the surface. `--push-down N` adds a fixed downward force of up to 1 N. The calibration dive cannot run without sonar. Without the dive, the buoyancy torque feedforward uses the default hydro values, and the attitude integral removes the remaining offset. This mode passed a dry run on the Pi on 2026-12-03: overruns 0, worst IMU age 4.6 ms, no link misses, HOLD then DONE.
 
+**Bench test, out of water.** To check that the thrusters push the right way, set the vehicle on a table and run:
+
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode bench --hold-seconds 120
+
+Arm it, let go, and leave it still for the 5 s start delay and the 5 s still period. If it moves during the still period, the still period starts again. After that it holds the attitude it rests at, which need not be level. Tilting or turning it by hand drives the thrusters against the movement, and putting it back stops them. The push grows with the tilt, up to about 10 degrees, and with how fast it moves. It does not grow while a tilt is held, because bench mode has no integral. Tilts under 2 degrees give no push. It never aborts on tilt or stall; `stop` or `abort` ends it.
+
 ### 8.2 Simulation results
 
 With the simulator's estimated parameters:
