@@ -136,10 +136,7 @@ class Supervisor:
             if plan.use_sonar:
                 self._enter(DESCEND, now)
             else:
-                self.stab.cancel_buoyancy_force = False
-                # Without the calibration dive the buoyancy offset is a guess.
-                self.stab.buoyancy_feedforward = bool(self.stab.params["hydro"].get("verified"))
-                self._enter(HOLD, now, "no sonar: holding attitude only")
+                self._start_hold_without_sonar(now)
         elif self.mode == DESCEND:
             self._descend(now)
             if elapsed > plan.descend_timeout_s:
@@ -163,6 +160,12 @@ class Supervisor:
                 return self.stab.idle(now)
             return self.override_outputs(now, percents)
         return self.stab.idle(now)
+
+    def _start_hold_without_sonar(self, now):
+        self.stab.cancel_buoyancy_force = False
+        # Without the calibration dive the buoyancy offset is a guess.
+        self.stab.buoyancy_feedforward = bool(self.stab.params["hydro"].get("verified"))
+        self._enter(HOLD, now, "no sonar: holding attitude only")
 
     def _stall(self, now):
         """A reason to stop when the attitude correction moves nothing, else None."""
@@ -225,3 +228,32 @@ class Supervisor:
             stab.hold_here(axes=(True, True, True))
             stab.target.position[2] = goal_z
             self._enter(HOLD, now)
+
+
+class BenchTest(Supervisor):
+    """Out of water: starts still, then pushes back against hand movements.
+
+    The attitude at the end of the surface calibration is the target, so the
+    vehicle need not sit exactly level. Tilting or turning it by hand drives
+    the thrusters against the movement; putting it back stops them. There is
+    no integral, buoyancy feedforward, tilt abort or stall abort: out of water
+    the thrusters cannot move the vehicle, and holding it tilted is the test.
+    """
+
+    def __init__(self, stabilizer, plan=None):
+        plan = plan or RunPlan()
+        plan.use_sonar = False
+        plan.push_down_N = 0.0
+        plan.max_tilt_rad = math.inf
+        plan.stall_s = math.inf
+        super().__init__(stabilizer, plan)
+
+    def _start_hold_without_sonar(self, now):
+        stab = self.stab
+        stab.cancel_buoyancy_force = False
+        stab.buoyancy_feedforward = False
+        stab.use_integral = False
+        roll, pitch, yaw = stab.attitude.euler
+        stab.target = Target(yaw=yaw, roll=roll, pitch=pitch)
+        self._enter(HOLD, now, f"bench: holding roll {math.degrees(roll):+.1f}, pitch {math.degrees(pitch):+.1f} deg "
+                               "as it rests; move it by hand")

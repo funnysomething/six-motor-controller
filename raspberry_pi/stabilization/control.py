@@ -70,6 +70,9 @@ class Stabilizer:
         # False drops the buoyancy torque feedforward too, for when the hydro
         # values are defaults; the attitude integral then trims the offset.
         self.buoyancy_feedforward = True
+        # False keeps the attitude integral at zero: proportional and rate
+        # terms only, so a held tilt gives a steady push that does not grow.
+        self.use_integral = True
         control = params["control"]
         # Tilt errors under the deadband give no torque and do not grow the
         # integral, so a vehicle at rest near level leaves the thrusters off.
@@ -205,7 +208,7 @@ class Stabilizer:
             forces, scales = self.allocator.solve(levels, available & ~blocked)
         if control_attitude:
             # Freeze the integrators while the attitude level is saturated.
-            if scales[0] >= 0.999:
+            if scales[0] >= 0.999 and self.use_integral:
                 self.integral += info.attitude_error * dt
                 # Limit the integral torque, not the integral: enough for a 6 mm
                 # buoyancy offset in roll and pitch, and for reaction torque in yaw.

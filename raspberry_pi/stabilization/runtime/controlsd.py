@@ -24,7 +24,7 @@ from ..calibration.dive import CalibrationDive
 from ..calibration.imu import ImuCorrection
 from ..control import Stabilizer
 from ..estimation import SONAR_DOWN
-from ..supervisor import ABORT, DISARMED, DONE, Health, RunPlan, Supervisor
+from ..supervisor import ABORT, DISARMED, DONE, BenchTest, Health, RunPlan, Supervisor
 from .command_server import CommandServer
 
 IMU_PERIOD = 0.01
@@ -216,6 +216,8 @@ def build_mission(params, args):
         # The no-sonar hold is a hand and bench test: tilting it past 30 deg is
         # part of the test, so tilt does not abort it.
         plan.max_tilt_rad = math.inf
+    if args.mode == "bench":
+        return BenchTest(stab, plan)
     if args.mode == "dive":
         plan.hold_seconds = math.inf
         return CalibrationDive(stab, plan)
@@ -225,7 +227,8 @@ def build_mission(params, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
-    parser.add_argument("--mode", choices=("hold", "dive"), default="hold")
+    parser.add_argument("--mode", choices=("hold", "dive", "bench"),
+                        help="bench: out of water, pushes back against hand movements from where it rests", default="hold")
     parser.add_argument("--hold-height", type=float, default=0.40, help="metres above the floor")
     parser.add_argument("--hold-seconds", type=float, default=60.0)
     parser.add_argument("--start-delay", type=float, default=5.0)
@@ -261,7 +264,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = ("imu",) if args.mode == "dive" or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = ("imu",) if args.mode in ("dive", "bench") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:
