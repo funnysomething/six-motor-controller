@@ -3,6 +3,7 @@
 - [Label underwater frames](underwater-labelling.md) explains the browser labelling tool and dataset export.
 - [Underwater vision redesign](underwater-cv-redesign.md) proposes the Testudo and hoop-pose architecture, based on `underwater_test1.mp4`.
 - [Underwater camera calibration plan](underwater-camera-calibration-plan.md) provides the checklist for focus, camera settings, geometry and vision validation before submarine integration.
+- [Underwater stabilization controls](stabilization-controls.md) designs six-axis station keeping, thruster allocation, and the IMU, thruster and buoyancy calibration stages.
 - [Raspberry Pi underwater recording and live testing](pi-underwater-testing.md) covers clean training video, browser preview and optional live hoop tracking.
 
 - [Paired boundaries and alignment/view cues](hoop-paired-alignment.md) describes

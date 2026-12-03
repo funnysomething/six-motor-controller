@@ -1,0 +1,232 @@
+"""Find which Pi motor drives which thruster, and which way it pushes.
+
+Run with the vehicle secured in water, or held with every propeller clear of
+hands and cables. Each Pi motor spins forward, then reverse, at a low speed for
+a few seconds. For each spin, answer which thruster on the diagram ran and which
+way its water jet went. The vehicle is pushed the opposite way to the jet.
+
+    python3 -m raspberry_pi.stabilization.identify_motors --output vehicle.motors.json
+    python3 -m raspberry_pi.stabilization.identify_motors --verify vehicle.motors.json
+
+Thruster labels follow the thruster diagram: T1 starboard and T2 port push
+forward and back, T3 front starboard, T4 front port and T5 aft push up and
+down, T6 in the middle pushes sideways.
+"""
+
+import argparse
+from dataclasses import dataclass, field
+import sys
+import time
+
+import numpy as np
+
+from . import params as P
+
+# Jet direction answers, as body-axis unit vectors (X forward, Y starboard, Z down).
+JET = {"f": (1, 0, 0), "b": (-1, 0, 0), "s": (0, 1, 0), "p": (0, -1, 0), "d": (0, 0, 1), "u": (0, 0, -1)}
+JET_NAMES = {"f": "forward", "b": "back", "s": "starboard", "p": "port", "d": "down", "u": "up"}
+
+
+@dataclass
+class Observation:
+    pi_motor: int
+    thruster: int  # 1-6, 0 for none, -1 for more than one
+    jet_positive: str = None  # jet direction for a positive command, or "?"
+    jet_negative: str = None
+
+
+@dataclass
+class Result:
+    pi_motor: list = field(default_factory=lambda: [None] * 6)  # per thruster T1..T6
+    polarity: list = field(default_factory=lambda: [None] * 6)
+    problems: list = field(default_factory=list)
+
+    @property
+    def complete(self):
+        return not self.problems and None not in self.pi_motor and None not in self.polarity
+
+
+def analyse(observations, thrusters):
+    """Turn answers into a thruster-to-motor map and polarity, or list the problems."""
+    result = Result()
+    seen = {}
+    for obs in observations:
+        m = obs.pi_motor
+        if obs.thruster == 0:
+            result.problems.append(
+                f"Pi motor {m}: no thruster ran. Raise --percent past the starting duty, "
+                "or check its driver power and PWM wire.")
+            continue
+        if obs.thruster < 0:
+            result.problems.append(
+                f"Pi motor {m}: more than one thruster ran. Enable lines may be shared; "
+                "see 'All six motors work together, but subsets do not' in raspberry_pi/README.md.")
+            continue
+        if obs.thruster in seen:
+            result.problems.append(f"T{obs.thruster} ran for Pi motors {seen[obs.thruster]} and {m}.")
+            continue
+        seen[obs.thruster] = m
+        index = obs.thruster - 1
+        result.pi_motor[index] = m
+        if "?" in (obs.jet_positive, obs.jet_negative):
+            result.problems.append(f"T{obs.thruster} (Pi motor {m}): jet direction not seen; repeat in water.")
+            continue
+        if obs.jet_positive == obs.jet_negative:
+            result.problems.append(
+                f"T{obs.thruster} (Pi motor {m}): the jet went {JET_NAMES[obs.jet_positive]} both ways, so "
+                f"Pi DIR pin {m} does not reach this driver. Its PWM and DIR come from different "
+                "drivers: fix --pwm-map or the wiring.")
+            continue
+        if obs.jet_negative != {"f": "b", "b": "f", "s": "p", "p": "s", "u": "d", "d": "u"}[obs.jet_positive]:
+            result.problems.append(f"T{obs.thruster} (Pi motor {m}): the jet did not reverse along one axis; repeat.")
+            continue
+        force = -np.array(JET[obs.jet_positive], dtype=float)
+        axis = np.asarray(thrusters[index]["axis"], dtype=float)
+        along = float(force @ axis)
+        if abs(along) < 0.5:
+            expected = " or ".join(JET_NAMES[k] for k, v in JET.items() if abs(np.dot(v, axis)) > 0.5)
+            result.problems.append(
+                f"T{obs.thruster} (Pi motor {m}): its jet went {JET_NAMES[obs.jet_positive]}, but T{obs.thruster} "
+                f"should blow {expected}. Check the label you gave, or the thruster's mounting.")
+            continue
+        # Positive Pi command pushes along +axis -> the map's forward spin gives forward_sign.
+        result.polarity[index] = int(np.sign(along) * thrusters[index]["forward_sign"])
+    for t in range(1, 7):
+        if t not in seen:
+            result.problems.append(f"T{t} never ran.")
+    return result
+
+
+def apply_to_params(params, result):
+    if not result.complete:
+        raise ValueError("Motor map incomplete:\n  " + "\n  ".join(result.problems))
+    params["motor"]["pi_motor"] = list(result.pi_motor)
+    params["motor"]["polarity"] = list(result.polarity)
+    params["motor"]["map_verified"] = True
+    return params
+
+
+# Interactive parts -------------------------------------------------------------
+
+def ask(prompt, choices, read=input):
+    while True:
+        answer = read(prompt).strip().lower()
+        if answer in choices:
+            return answer
+        print("  Answer one of: " + ", ".join(choices))
+
+
+def ask_thruster(read=input):
+    answer = ask("  Which thruster ran? 1-6 from the diagram, 0 = none, x = more than one: ",
+                 [str(i) for i in range(7)] + ["x"], read)
+    return -1 if answer == "x" else int(answer)
+
+
+def ask_jet(read=input):
+    return ask("  Which way did the water jet go? f/b forward/back, p/s port/starboard, u/d up/down, "
+               "? = could not tell: ", list(JET) + ["?"], read)
+
+
+def identify(spin, read=input, motors=range(1, 7), percent=30):
+    """spin(pi_motor, signed_percent) runs one motor briefly, then stops it."""
+    observations = []
+    for m in motors:
+        print(f"\nPi motor {m}: forward {percent}%")
+        spin(m, percent)
+        thruster = ask_thruster(read)
+        if thruster <= 0:
+            observations.append(Observation(m, thruster))
+            continue
+        jet_positive = ask_jet(read)
+        print(f"Pi motor {m}: reverse {percent}%")
+        spin(m, -percent)
+        jet_negative = ask_jet(read)
+        observations.append(Observation(m, thruster, jet_positive, jet_negative))
+    return observations
+
+
+def verify(spin, params, read=input, percent=30):
+    """Spin each thruster, by its diagram label, so it pushes along +axis."""
+    motor = params["motor"]
+    failures = []
+    for i, thruster in enumerate(params["thrusters"]):
+        axis = np.asarray(thruster["axis"], dtype=float)
+        jet = next(k for k, v in JET.items() if np.dot(v, axis) < -0.5)
+        pi_motor = motor["pi_motor"][i]
+        print(f"\nT{i + 1}: should run and blow its jet {JET_NAMES[jet]}.")
+        # Positive force along +axis: percent sign is polarity * forward_sign.
+        spin(pi_motor, percent * motor["polarity"][i] * thruster["forward_sign"])
+        if ask("  Did it? y/n: ", ["y", "n"], read) == "n":
+            failures.append(f"T{i + 1}")
+    return failures
+
+
+def hardware_spin(controller, seconds):
+    def spin(pi_motor, percent):
+        speeds = [0] * 6
+        speeds[pi_motor - 1] = int(percent)
+        controller.set_speeds(speeds)
+        time.sleep(seconds)
+        controller.set_speeds([0] * 6)
+    return spin
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--params", help="existing vehicle parameters to start from (default: estimates)")
+    parser.add_argument("--output", help="new parameters file to write the motor map into")
+    parser.add_argument("--verify", metavar="PARAMS", help="spin each thruster by label using this file's map")
+    parser.add_argument("--percent", type=int, default=30, help="spin speed, 10-60 (default 30)")
+    parser.add_argument("--seconds", type=float, default=2.0, help="spin time, 0.5-5 s (default 2)")
+    parser.add_argument("--bus", type=int, default=1)
+    parser.add_argument("--gpiochip", type=int)
+    parser.add_argument("--pwm-map", help="ESP32 PWM channels for Pi motors 1-6, as in motor_control.py")
+    args = parser.parse_args(argv)
+    if not 10 <= args.percent <= 60 or not 0.5 <= args.seconds <= 5:
+        parser.error("--percent must be 10-60 and --seconds 0.5-5")
+    if not args.verify and not args.output:
+        parser.error("give --output to identify, or --verify to check a saved map")
+
+    from .. import motor_control as mc
+    try:
+        from gpiozero import DigitalOutputDevice
+        from smbus2 import SMBus, i2c_msg
+    except ImportError:
+        print("Install dependencies: sudo apt install python3-gpiozero python3-smbus2", file=sys.stderr)
+        return 1
+    pwm_map = mc.parse_pwm_map(args.pwm_map) if args.pwm_map else mc.DEFAULT_PWM_MAP
+    print("Keep hands and cables clear of every propeller. Ctrl-C stops all motors.")
+    pin_factory = mc.make_gpio_factory(args.gpiochip)
+    try:
+        with SMBus(args.bus) as bus:
+            controller = mc.MotorController(mc.I2CPwm(bus, i2c_msg, mc.I2C_ADDRESS, pwm_map),
+                                            mc.make_output_factory(pin_factory, DigitalOutputDevice))
+            try:
+                spin = hardware_spin(controller, args.seconds)
+                if args.verify:
+                    failures = verify(spin, P.load(args.verify), percent=args.percent)
+                    print("\nAll six match the diagram." if not failures else
+                          "\nWrong: " + ", ".join(failures) + ". Run identification again.")
+                    return 1 if failures else 0
+                params = P.load(args.params) if args.params else P.make_params()
+                result = analyse(identify(spin, percent=args.percent), params["thrusters"])
+                if not result.complete:
+                    print("\nNo file written. Problems:\n  " + "\n  ".join(result.problems))
+                    return 1
+                P.save(apply_to_params(params, result), args.output)
+                print(f"\nWrote {args.output}.")
+                print("  " + ", ".join(f"T{i + 1}=Pi motor {m} ({'+' if p > 0 else '-'})"
+                                       for i, (m, p) in enumerate(zip(result.pi_motor, result.polarity))))
+                print(f"Check it with: --verify {args.output}")
+                return 0
+            finally:
+                controller.close()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+        return 1
+    finally:
+        pin_factory.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

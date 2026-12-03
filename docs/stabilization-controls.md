@@ -1,0 +1,516 @@
+# Underwater stabilization controls design
+
+Status: proposal, 2026-12-03. Branch `claude/underwater-stabilization-controls-3abf58`, fast-forwarded onto `claude/underwater-vision-implementation` at `2749f75`.
+
+This document designs autonomous six-degree-of-freedom station keeping for the six-thruster vehicle. The controller holds roll, pitch, yaw and position against external forces. It also defines the calibration stages that measure IMU errors, thruster force, buoyancy and hydrodynamic response, and turns those measurements into controller gains.
+
+## 1. Requirements
+
+### Functional
+
+1. Hold roll and pitch at a commanded value, normally level, with no operator in the loop.
+2. Hold yaw at a captured or commanded heading.
+3. Hold position in the tank: height above the floor from the down sonar, distance from the front wall from the forward sonar, and distance from the left wall from the left sonar.
+4. Reject external forces: a push by hand, a tether pull, buoyancy error, thruster wash reflected off walls, and battery sag that weakens thrust.
+5. Accept setpoints from a mission layer. The vision pipeline will later send hoop and Testudo relative targets through this interface.
+6. Run a calibration stage that measures thruster force per motor, net buoyancy, center of buoyancy offset, added mass and drag, and computes gains from those values.
+7. Run an IMU calibration stage: gyro bias, accelerometer bias and scale, magnetometer hard and soft iron, sensor-to-body rotation, and magnetic interference from each thruster.
+8. Fail to a safe state. Thrusters stop and the vehicle floats to the surface.
+
+### Non-functional targets
+
+These targets assume the simulator's estimated vehicle parameters. Pool tests will confirm or revise them.
+
+| Quantity | Target after a 0.5 N or 0.02 N·m step disturbance |
+|---|---|
+| Roll and pitch | within ±3° in steady state, back within 3° in 3 s |
+| Yaw, magnetometer trusted | within ±5°, back in 5 s |
+| Height above floor | within ±5 cm, back in 10 s |
+| Front and left wall distance | within ±10 cm, back in 15 s |
+| Attitude loop rate | 100 Hz IMU read, 50 Hz control output |
+| Fault reaction | thrusters at zero within 100 ms of a detected fault, 1 s worst case through the ESP32 watchdog |
+
+### Constraints found in the code
+
+| Constraint | Source | Effect on the design |
+|---|---|---|
+| APISQUEEN BM70 brushed thrusters, 2S, 28 W, on Cytron MDD10A drivers driven by PWM plus DIR. The Pi pauses 0.5 s at zero PWM before DIR flips. Cytron's truth table shows the MDD10A brakes while PWM is low. | `raspberry_pi/motor_control.py`, team answers | A thruster that changes sign is unavailable for 0.5 s. The design avoids sign changes on the vertical group and handles them on the horizontal group. |
+| DIR lines are Pi GPIO. PWM comes from the ESP32 over I2C at 100 kHz with a 1 s watchdog. | `src/six_motor_i2c.cpp` | The Pi control process must own both the I2C bus and the DIR lines. |
+| Three DFRobot SEN0598 sonars, 20 to 3000 mm, polled one at a time every 100 ms. Each sonar updates every 300 ms. | `include/underwater_uart.h` | Position feedback is 3.3 Hz per axis. Position loops must be slow, near 0.1 Hz bandwidth. |
+| SEN0140 IMU: ADXL345 accelerometer, ITG3200 gyro, QMC5883 or HMC5883 compass, BMP280. The current driver reads one chip per call. | `raspberry_pi/sen0140.py` | The driver must read accelerometer and gyro every cycle at 100 Hz. |
+| The BMP280 sits in the sealed enclosure air. | `codex/bluerov1-stabilization` STABILIZATION.md | It cannot measure depth. It can detect a leak or overheating as a rise in enclosure pressure or temperature. |
+| Tank is 7 × 3 × 3 ft, about 2.13 × 0.91 × 0.91 m. | simulator README | All three walls the sonars face stay inside the 3 m sonar range. |
+
+### Prior work to reuse
+
+`codex/bluerov1-stabilization` built leveling, bottom clearance hold and gated magnetic heading. It did not use T6 or the forward and left sonars. These parts transfer directly:
+
+- Status protocol v2 with per-sonar sequence number and measurement age.
+- Nonblocking reversal scheduler that acknowledges zero PWM before changing DIR.
+- Fusion attitude filter with the magnetometer kept out of roll and pitch, plus the magnetic health gates.
+- `calibrate_control.py` gyro, six-face accelerometer and ellipsoid magnetometer fits.
+
+The simulator worktree `six-motor-controller-simulation` already models the thrusters, sonar cones, reversal coast and buoyancy at 240 Hz. Its `config.js` geometry is the source of the numbers below.
+
+## 2. High-level design
+
+### Frames and sign conventions
+
+- Body frame: X forward, Y starboard, Z down. Positive roll lowers the starboard side, positive pitch raises the nose, positive yaw turns to starboard. This matches the earlier branch. The simulator uses Z up and Y port, so the simulator bridge converts.
+- Wall frame W: x is the distance from the front wall, y is the distance from the left wall, z is the height above the floor. Station keeping targets live in this frame. Heading 0 means the forward sonar faces the front wall squarely.
+
+### Components
+
+```text
+ Raspberry Pi                                                         ESP32
+┌───────────────────────────────────────────────────────────────┐  ┌───────────────────┐
+│ vision process (IMX500)        mission / operator client      │  │                   │
+│   hoop, Testudo state ─┐          setpoints, arm, abort ─┐    │  │  PWM x6 (LEDC)    │
+│                        ▼                                 ▼    │  │  SEN0598 x3 UART  │
+│ controlsd, one process, SCHED_FIFO, owns I2C bus and DIR GPIO │  │  1 s watchdog     │
+│ ┌──────────┐  ┌─────────────┐  ┌───────────┐  ┌────────────┐  │  │                   │
+│ │ IMU      │─▶│ attitude    │─▶│ attitude  │─▶│ wrench     │  │  └─────────▲─────────┘
+│ │ driver   │  │ filter      │  │ control   │  │ sum + bias │  │       I2C  │ status v2
+│ │ 100 Hz   │  │ (Fusion)    │  └───────────┘  └─────┬──────┘  │  ┌─────────┴─────────┐
+│ └──────────┘  └──────┬──────┘  ┌───────────┐        ▼         │  │ ESP32 link 20 Hz  │
+│ ┌──────────┐  ┌──────▼──────┐  │ position  │  ┌────────────┐  │  │ PWM %, sonar      │
+│ │ sonar    │─▶│ position KF │─▶│ control   │─▶│ allocator  │──┼─▶│ ranges with age   │
+│ │ samples  │  │ + disturb.  │  │ 10 Hz     │  │ B⁻¹ + prio │  │  └───────────────────┘
+│ └──────────┘  └─────────────┘  └───────────┘  └─────┬──────┘  │  ┌───────────────────┐
+│                                                     ▼         │  │ DIR GPIO x6       │
+│ supervisor: modes, faults ◀──── thrust map + reversal manager ┼─▶│ (Pi header)       │
+│ calibration runner ─▶ vehicle_params.json   log 100 Hz        │  └───────────────────┘
+└───────────────────────────────────────────────────────────────┘
+```
+
+The control code runs on the Pi as one process, `controlsd`. The ESP32 stays a PWM and sonar peripheral with a watchdog. Section 5 explains the choice.
+
+### Data flow per cycle
+
+| Rate | Step |
+|---|---|
+| 100 Hz | Read ADXL345 and ITG3200 in two burst reads. Update the attitude filter. |
+| 10 Hz | Read the compass. Apply motor interference correction and health gates. |
+| 50 Hz | Attitude controller produces body torques. Position controller output is held from its last 10 Hz update. Add the buoyancy and gravity feedforward. Allocate to six thruster forces. Convert forces to signed PWM. Send through the reversal manager. |
+| 20 Hz | ESP32 transaction: PWM command out, acknowledgement and three sonar blocks in. |
+| 3.3 Hz per sonar | Each fresh sonar sample, identified by its sequence number, updates the position filter with its true measurement time. |
+| 1 Hz | Enclosure pressure and temperature check. Battery voltage, if a sensor is added. |
+
+### Interfaces
+
+Setpoint message, from mission or vision, over a Unix datagram socket:
+
+```json
+{"schema": 1, "t_ns": 0, "expires_ns": 0,
+ "mode": "hold",
+ "position_w_m": [0.80, 0.45, 0.40], "position_mask": [true, true, true],
+ "yaw_deg": 0.0, "roll_deg": 0.0, "pitch_deg": 0.0,
+ "max_speed_mps": 0.10, "max_yaw_rate_dps": 15}
+```
+
+An expired setpoint makes `controlsd` hold the last position it reached, not the old target. A masked axis is held at its current estimate. The vision schema already carries `expires_ns` and a reserved `vehicle_tank_xyz_m`. When vision fills that field, the position filter takes it as one more measurement.
+
+State message, published at 20 Hz: mode, attitude, wall-frame position and velocity with standard deviations, estimated disturbance force, thruster forces and PWM, saturation flags, faults and calibration ID.
+
+## 3. Deep dive
+
+### 3.1 Thruster geometry and allocation
+
+Positions come from the simulator config, converted to body axes in metres. Positive force for T3 to T5 means upward on the vehicle, along body −Z. Positive force for T6 means starboard.
+
+| Thruster | Position x, y, z | Force axis | Spin from the slide |
+|---|---|---|---|
+| T1 | 0, +0.104, 0 | +X | CW |
+| T2 | 0, −0.104, 0 | +X | CCW |
+| T3 | +0.125, +0.095, 0 | −Z | CW |
+| T4 | +0.125, −0.095, 0 | −Z | CCW |
+| T5 | −0.125, 0, 0 | −Z | CCW |
+| T6 | 0, 0, +0.065 | +Y | CW |
+
+The body wrench τ = [X, Y, Z, K, M, N] equals B·f, where f holds the six thruster forces in newtons:
+
+```text
+        T1      T2      T3      T4      T5      T6
+X  [  1       1       0       0       0       0     ]
+Y  [  0       0       0       0       0       1     ]
+Z  [  0       0      -1      -1      -1       0     ]
+K  [  0       0     -0.095  +0.095    0     -0.065  ]
+M  [  0       0     +0.125  +0.125  -0.125    0     ]
+N  [ -0.104  +0.104   0       0       0       0     ]
+     + propeller reaction torque k_q·s_i on the axis of each thruster
+```
+
+B is square and full rank, so every wrench has one exact solution. With U = −Z as the upward force and the reaction torques ignored, the inverse is:
+
+```text
+f1 = 0.5 X − 4.81 N
+f2 = 0.5 X + 4.81 N
+f3 = 0.25 U + 2 M − 5.26 K − 0.342 Y
+f4 = 0.25 U + 2 M + 5.26 K + 0.342 Y
+f5 = 0.5 U − 4 M
+f6 = Y
+```
+
+Three facts follow from this inverse:
+
+- T5 carries half of all heave force while T3 and T4 carry a quarter each. T5 saturates first, so vertical capacity at level attitude is twice the maximum of T5, not three times.
+- T6 sits 65 mm below the center of gravity, so sway force also rolls the vehicle. The allocator cancels that roll through T3 and T4 automatically.
+- The slide says reaction torques cancel. They cancel only for particular command mixes. T4 and T5 both spin CCW and T3 spins CW, so pure heave leaves a net yaw torque. The allocator uses the reaction coefficient k_q measured in calibration, and T1 and T2 cancel the remainder.
+
+Saturation handling uses priorities. The allocator first solves roll, pitch and the buoyancy feedforward. Heave, then yaw, then surge and sway fill the remaining thrust range. An axis that does not fit is scaled down and its integrator freezes. The implementation solves a 6×6 linear system for each priority level and checks each thruster's limits, under 1 ms in numpy at 50 Hz.
+
+Thruster health and reversals use the same code path. A failed thruster, or one in its 0.5 s reversal coast, has its column removed. The allocator then solves the reduced system by weighted least squares with the same priorities. Losing T6 gives up sway. Losing T5 gives up independent pitch, and the vehicle holds heave and roll only. This matches the slide's claim that the vehicle survives a thruster failure, at the cost of one controlled axis.
+
+### 3.2 Positive buoyancy bias
+
+Three vertical thrusters have no spare degree of freedom. If the vehicle is neutrally buoyant, a vertical thruster swings through zero thrust whenever roll or pitch corrections change sign. Every crossing costs 0.5 s of coast. That delay alone can make the attitude loop oscillate.
+
+The design trims the vehicle slightly positive, so the vertical group always pushes down. Using the inverse above with bias b newtons and a level hover, f3 = f4 = −b/4 and f5 = −b/2. A thruster keeps its sign while:
+
+- roll moment |K| < 0.0475·b, the T3/T4 limit;
+- pitch moment |M| < 0.125·b, a limit T3, T4 and T5 reach together.
+
+With the simulator's 12 mm center of buoyancy offset, a 5° roll disturbance needs about 0.02 N·m to correct. That requires b ≥ 0.42 N. The design target is b between 0.4 and 0.8 N, which is 40 to 80 g of extra float. This uses about a tenth of the vertical capacity, and the vehicle surfaces on any fault.
+
+Mount the vertical propellers so that "push down" is each propeller's forward direction. Forward thrust is about 25% stronger than reverse, and the constant bias then uses the efficient direction.
+
+The horizontal thrusters cannot use a bias, because there is no constant horizontal force to push against. Station keeping in still water makes T1, T2 and T6 cross zero often. The reversal manager adds hysteresis: a thruster crosses zero only after the demand stays on the other side, past 10% of its maximum, for 150 ms. Below that threshold it outputs zero thrust. While it coasts, the allocator treats it as unavailable. The position loops accept a small limit cycle of a few centimetres from this deadband.
+
+### 3.3 Thrust map
+
+Each thruster gets its own map from force to signed PWM. The BM70's thrust at 28 W is unpublished. A seller lists 0.4 kg for the 22 W version. The default curve uses the simulator's 2 N peak, and the calibration dive corrects the scale. The map holds:
+
+- forward and reverse lookup tables of force against PWM percent, piecewise linear in 5% steps;
+- deadband: the PWM below which no thrust appears;
+- first-order time constant, about 120 ms in the simulator;
+- polarity: which DIR level produces a positive force;
+- in-water scale factor from system identification, which corrects bench data for hull blockage.
+
+The inverse map adds the deadband offset, so the controller asks for force and gets it. Thrust scales with roughly the square of battery voltage. The vehicle has no voltage sensor and none will be added. An online estimator therefore adjusts one common thrust scale slowly from the heave integrator. The bench calibration records the battery voltage by multimeter, so the lookup tables state which voltage they belong to.
+
+### 3.4 State estimation
+
+Roll, pitch and yaw come from an attitude filter. Position comes from a separate linear Kalman filter that treats attitude as known. A full 15-state inertial filter is not worth it here. A 1° tilt error leaks 0.17 m/s² of gravity into horizontal acceleration. The vehicle's own accelerations are near 0.5 m/s², so the ADXL345 cannot dead-reckon position.
+
+**Attitude.** Fusion's AHRS runs at 100 Hz in six-axis mode, gyro plus accelerometer, for roll and pitch, with acceleration rejection on. Yaw integrates the calibrated gyro and is corrected slowly by the compass. Each compass sample has the thruster interference correction from section 4.1 subtracted, and then must pass the earlier branch's gates: field magnitude within 20%, innovation within 15°, step within 10°. When the compass fails the gates, yaw runs on the gyro alone and the supervisor limits heading hold to rate damping after 30 s.
+
+**Heading from the walls.** A specular sonar against a flat wall returns the perpendicular distance only while the beam is within its half-angle of the wall normal. The calibration yaw sweep in section 4.3 measures that angle. During the sweep, the yaw at which the forward range is shortest is the wall-square heading, which defines heading 0 in the wall frame. That also gives a compass-free heading reset whenever the vehicle is near a known wall.
+
+**Position.** A 9-state linear Kalman filter in the wall frame:
+
+```text
+state  s = [p_x, p_y, p_z, v_x, v_y, v_z, d_x, d_y, d_z]
+model  p' = v
+       v' = R(q)·F_thrust / m_eff  −  D(v)  +  g_net  +  d
+       d' = white noise, slow          (external force per unit mass)
+```
+
+F_thrust is the allocated force after the thrust map, rotated by the filter's attitude. m_eff, the drag D and the net buoyancy g_net come from calibration. The disturbance state d is the integral action for position. It estimates a steady push, such as a tether pull or a buoyancy change, and the controller cancels it by feedforward.
+
+Each sonar measurement is the distance from the sensor, not the vehicle center, to one wall:
+
+```text
+z_front = x_front_wall − (p + R·r_front)·n_x       valid if beam within θ_valid of the wall normal
+z_left  = (p + R·r_left)·n_y                        same test
+z_down  = (p + R·r_down)·n_z                        same test against the floor
+```
+
+The sensor offsets r come from calibration. Each sample uses its measurement time, which is the acknowledgement time minus the protocol v2 age. The filter keeps 1 s of state history and applies late measurements at the right time.
+
+Rejection rules:
+
+- A sample with state 2 (no echo) or 3 (UART timeout) is dropped and counted.
+- A sample outside the 3σ innovation gate is dropped. This catches the forward sonar hitting the hoop or the statue instead of the wall.
+- A sample taken outside the valid beam angle is dropped.
+- A repeated sequence number is ignored.
+
+### 3.5 Control laws
+
+```text
+             10 Hz                                       50 Hz
+ p_ref ──▶ [ position PD + d̂ feedforward ] ──F_w──▶ R(q)ᵀ ──F_b──┐
+                     ▲ p̂, v̂, d̂ (KF)                             ▼
+ q_ref ──▶ [ attitude P on quaternion error ] ─ω_ref─▶ [ rate PI ] ─τ─▶ (+) ──▶ allocator
+                     ▲ q̂                                ▲ ω (gyro)    ▲
+                                                                  restoring feedforward
+```
+
+**Attitude.** The outer loop applies a proportional gain to the quaternion error vector and produces a body rate command, limited to 30°/s. The inner rate loop is PI on gyro rate. Gains come from pole placement on each axis's identified model I_eff·ω' = τ − c·ω − k_restore·angle. The target bandwidth is 3 rad/s at a damping ratio of 0.8.
+
+**Restoring feedforward.** For attitude q, the calibrated buoyancy B, weight W and center of buoyancy offset r_cb give the static wrench:
+
+```text
+F_restore = Rᵀ(q)·[0, 0, W − B]
+M_restore = r_cb × (Rᵀ(q)·[0, 0, −B])
+```
+
+The controller subtracts this wrench before allocation. The attitude integrators then only absorb what calibration missed.
+
+**Position.** PD on the wall-frame position error, plus −m_eff·d̂ from the filter, produces a wall-frame force. That force is rotated into body axes. Gains come from m_eff·ω² and 2ζω·m_eff minus the linear drag, with ω = 0.6 rad/s. The 300 ms sonar period and the 0.5 s reversal coast set that limit. Speed and force limits come from the setpoint message.
+
+Disturbance rejection therefore has three layers: the restoring feedforward for known static forces, the filter disturbance estimate for slow unknown forces, and the loop gains for fast pushes.
+
+### 3.6 Supervisor and modes
+
+```text
+BOOT ─▶ SELF_TEST ─▶ DISARMED ──arm──▶ SURFACE_CAL ─▶ DESCEND ─▶ HOLD ◀──▶ MISSION
+             │            ▲                  │            │        │          │
+             └── fault ───┴──── ABORT ◀──────┴────────────┴────────┴──────────┘
+                                  │ thrusters zero, vehicle floats up
+                             CAL_DIVE (from DISARMED, operator selects)
+```
+
+- SELF_TEST: IMU chips answer, all three sonars return state 1 in air or water, ESP32 acknowledges zero PWM, `vehicle_params.json` is present, verified and matches the hardware ID.
+- The operator arms the vehicle over Wi-Fi while it floats at the surface. A 5 s start delay follows. Wi-Fi does not reach through water, so after the delay the vehicle runs with no link. Losing Wi-Fi is never an abort trigger. When the vehicle surfaces at the end of the run, the operator reconnects and downloads the log.
+- SURFACE_CAL runs every dive. The vehicle floats still for 10 s. The supervisor reestimates gyro bias, captures level trim and checks the compass against the stored field.
+- DESCEND holds attitude and ramps down force until the down sonar shows a descent, then hands over to HOLD at the target height.
+
+ABORT triggers:
+
+| Trigger | Threshold |
+|---|---|
+| IMU sample age | > 50 ms |
+| Tilt | > 30° |
+| Control loop overrun | 3 in a row |
+| ESP32 link | acknowledgement missing for 200 ms |
+| Down sonar | no valid sample for 2 s |
+| Floor or wall distance | < 10 cm, measured or predicted |
+| Enclosure pressure | rise > 20 hPa over the dive start value |
+| Mission | operator command or mission timeout |
+
+Losing a wall sonar is not an abort. That axis drops to velocity damping, and the vehicle holds the other axes.
+
+## 4. Calibration stages
+
+Every stage writes one section of `vehicle_params.json`, with a timestamp and the hardware ID. The controller refuses to arm when a required section is missing or marked unverified. Fitting tools never overwrite the input file, matching `calibrate_control.py`.
+
+```json
+{"schema": 1, "calibration_id": "2026-12-10-a", "hardware_id": "...",
+ "imu":       {"body_rotation": [[...]], "gyro_bias_dps": [...], "accel_bias_g": [...],
+               "accel_scale": [...], "mag_hard": [...], "mag_soft": [[...]],
+               "mag_motor_comp": [[...]], "verified": false},
+ "sonar":     {"offsets_m": [[...]], "valid_beam_deg": 0, "verified": false},
+ "thrusters": [{"id": 1, "polarity": 1, "pwm_channel": 3, "spin": 1,
+                "fwd_lut_N": [...], "rev_lut_N": [...], "deadband_pct": 0,
+                "tau_s": 0, "water_scale": 1.0, "measured_reversal_s": null,
+                "bench_battery_V": 0}],
+ "hydro":     {"mass_kg": 0, "net_buoyancy_N": 0, "r_cb_m": [0, 0, 0],
+               "m_eff": [...], "i_eff": [...], "drag_lin": [...], "drag_quad": [...],
+               "k_q_Nm_per_N": 0, "verified": false},
+ "gains":     {"derived_from": "2026-12-10-a", "attitude": {...}, "position": {...}}}
+```
+
+### 4.0 Motor identification
+
+Run this before any other stage, and again after any rewiring. The controller works in thruster labels T1 to T6 from the thruster diagram. The motor tool works in Pi motor numbers 1 to 6, the DIR pin order. Nothing guarantees those match.
+
+```sh
+python3 -m raspberry_pi.stabilization.identify_motors --output vehicle.motors.json
+python3 -m raspberry_pi.stabilization.identify_motors --verify vehicle.motors.json
+```
+
+Secure the vehicle in water so the jets are visible, or hold it with every propeller clear. The tool spins each Pi motor forward, then reverse, at 30% for 2 s. For each spin, answer which diagram thruster ran and which way its water jet went. The tool then:
+
+- records which Pi motor drives each thruster (`motor.pi_motor`) and the sign that pushes it along its axis (`motor.polarity`);
+- reports a motor whose jet goes the same way for both commands. Its DIR pin and PWM channel go to different drivers, so `--pwm-map` or the wiring needs fixing;
+- reports a jet that points the wrong way for the thruster named, such as T6 blowing forward. Either the label or the mounting is wrong;
+- reports thrusters that never ran, ran twice, or ran together.
+
+It writes a new file only when all six check out. `--verify` then spins each thruster by its label and asks whether the jet went the expected way. `require_verified` refuses to arm until `motor.map_verified` is true. The runtime converts controller outputs with `to_pi_order` before they reach `MotorController`.
+
+### 4.1 IMU calibration
+
+Bench stages run once per hardware build, dry, with the IMU mounted in its final position.
+
+| Step | Procedure | Output | Check |
+|---|---|---|---|
+| Body rotation | Place the vehicle level, then nose up 90°, then starboard down 90°. | sensor-to-body rotation | level reads (0, 0, −1) g within 0.02 g |
+| Gyro bias | 60 s still after 10 minutes of warm-up. Repeat cold to record the temperature slope. | bias and temperature slope | noise and drift match the ITG3200 datasheet |
+| Accelerometer | Hold each of the six faces still for 5 s. | per-axis bias and scale | ‖a‖ = 1 g within 1% on all faces |
+| Magnetometer | Rotate the assembled vehicle slowly through all orientations, away from steel. | hard iron offset, soft iron matrix | residual under 3% of field |
+| Thruster interference | Vehicle still in water. Run each thruster alone at ±30, ±60 and ±100%, 3 s each. | per-thruster interference matrix in the field per unit command | corrected heading error under 5° at every point |
+
+The interference step follows ArduPilot's compass-motor calibration: the field offset is linear in each thruster's command, Δm = Σ K_i·u_i. If the corrected error still exceeds 5°, the compass must move away from the power wiring, and heading hold uses gyro plus wall-square resets only.
+
+Each dive, SURFACE_CAL reestimates gyro bias and level trim, which takes 10 s.
+
+### 4.2 Thruster bench calibration
+
+The team has no bench rig, so this stage is optional. Without it, the default quadratic curve stays in place and the calibration dive fits mass and drag in the curve's units, which keeps the controller consistent. The reversal test moved into the dive. If a rig becomes available, the procedure is below.
+
+The rig is a submerged lever arm in a bucket. One end holds the thruster and the other presses on a kitchen scale. The script steps PWM from 0 to 100% in 5% steps, forward then reverse, holding each step for 3 s. It logs the settled scale reading and the battery voltage. It records the deadband and both lookup tables, and confirms the DIR polarity and the PWM channel map against the label on each motor. This step also replaces the manual `--pwm-map` and polarity checks.
+
+The calibration dive runs the reversal test on T1: forward at 50% for 1.5 s, a coast of 0.5, 0.3, 0.2 or 0.1 s, then reverse at 50%. The gyro shows when the reverse thrust arrives. A brownout or reset shows as a link fault and aborts the dive. Results go to `measured_reversal_s`. The controller keeps the 0.5 s pause regardless. The runtime must allow the shorter coast for this test only.
+
+### 4.3 In-water calibration dive (CAL_DIVE)
+
+This autonomous sequence runs in the tank. It runs after the bench stages, after a ballast change, and when a periodic check fails. It runs with the default gains from section 3.5, built from the simulator parameters, and the full thrust range. An untrimmed vehicle can need about 70% on one vertical thruster to stay level, so a 40% limit was dropped.
+
+| # | Test | What it measures | How |
+|---|---|---|---|
+| 1 | Float test | sign and size of net buoyancy | Thrusters off at mid-depth for 10 s. The down sonar tracks the rise. |
+| 2 | Ramp test | net buoyancy b | With attitude hold on, ramp downward force at 0.05 N/s from zero until the down sonar shows descent. |
+| 3 | Hover hold | b and r_cb (x, y) | Hold height and level for 30 s. The steady heave and attitude integrator values give the buoyancy force and the horizontal moment offsets. |
+| 4 | Tilt hold | vertical offset r_cb,z | Hold pitch at ±5°, then roll at ±5°. At 8° the down beam leaves its 7.5° echo cone. The slope of moment against angle gives B·GM. |
+| 5 | Yaw steps | i_eff,z, yaw drag, k_q | ±15°/s rate steps with T1 and T2. Also heave steps at hold, which expose the reaction torque. |
+| 6 | Wall-square sweep | heading 0, valid beam angle | Yaw ±40° slowly in front of the front wall. The minimum range gives heading 0. The angle at which echoes drop gives θ_valid. |
+| 7 | Heave, surge and sway steps | m_eff, linear and quadratic drag, water_scale | Three 0.3 N steps each way per axis, at least 30 cm from any wall. The fit uses the sonar trajectory. |
+| 8 | Roll and pitch doublets | i_eff,x and i_eff,y | Small ±5° doublets. |
+| 9 | Verify | gain correctness | Recompute gains and apply a 0.3 N synthetic disturbance through the allocator. Compare the response with the model's prediction. |
+
+The fits for steps 5, 7 and 8 use the model m_eff·v' = F − d_lin·v − d_quad·v|v| + b, solved by least squares on the logged trajectory. The trajectory comes from the sonar and gyro, with velocity from the position filter's smoother. A fit passes when the model reproduces each step response within 20% RMS error.
+
+After the fit, the calibration reports ballast advice. The target is b between 0.4 and 0.8 N with the center of buoyancy directly above the center of gravity. If b is outside that range, or the horizontal offset of r_cb exceeds 5 mm, the report states the grams of ballast and the location that fixes it, then refuses to mark `hydro` verified.
+
+Abort rules during CAL_DIVE are stricter than normal: tilt above 25° or any wall closer than 15 cm stops the thrusters and the vehicle floats up.
+
+## 5. Trade-offs
+
+| Decision | Chosen | Alternative | Why |
+|---|---|---|---|
+| Where the controller runs | Pi, one process at real-time priority | ESP32 | The IMU, DIR lines and vision all live on the Pi. A 50 Hz loop needs no microcontroller timing. Python keeps the calibration, fitting and control code in one language with tests. Cost: Linux jitter, so the loop checks for overruns. |
+| Estimator | Attitude filter plus 9-state linear position filter | 15-state inertial EKF | The ADXL345 cannot dead-reckon position underwater, so the larger filter adds states without adding information. The linear filter is easy to test and to tune. |
+| Control law | Cascaded PID with model-based gains and feedforward | LQR or MPC | Gains follow from calibration with no hand tuning. MPC could plan around reversal dead time, which is the strongest reason to revisit. |
+| Allocation | Exact inverse with priority scaling, least squares for missing columns | Quadratic program solver | Six thrusters and six axes leave no freedom to optimize. A QP only pays off with more thrusters. |
+| Buoyancy | Trimmed 0.4 to 0.8 N positive | Neutral | Prevents vertical thruster reversals and makes every fault surface the vehicle. Cost: about 10% of vertical capacity. |
+| Process layout | Separate `controlsd` process with a socket interface | Threads inside `motor_control.py` | Vision CPU load and GUI work cannot stall the control loop. The existing GUI becomes a client. |
+| Sonar polling | Keep 100 ms round robin | Poll the down sonar more often | Fewer echo collisions. Height is the most important axis, so section 7 lists faster down polling as the first change if height hold is too slow. |
+
+## 6. Software layout and test plan
+
+New package `raspberry_pi/stabilization/`:
+
+| Module | Job |
+|---|---|
+| `hal/imu.py` | 100 Hz burst reads, chip health, replaces one-chip-per-call polling |
+| `hal/esp32_link.py` | protocol v2 from the earlier branch |
+| `hal/direction.py` | DIR lines and the reversal manager |
+| `params.py` | load, validate and version `vehicle_params.json` |
+| `estimation/attitude.py` | Fusion wrapper, compass gates, interference correction |
+| `estimation/position_kf.py` | wall-frame filter with delayed measurements |
+| `control/attitude.py`, `control/position.py` | the laws in section 3.5 |
+| `control/allocation.py` | B matrix, priorities, thruster masks |
+| `control/thrust_map.py` | force to PWM and back |
+| `calibration/imu.py`, `calibration/bench.py`, `calibration/dive.py`, `calibration/fit.py` | the stages in section 4 |
+| `supervisor.py`, `controlsd.py` | modes, faults, loop timing, socket server, logging |
+| `sim/plant.py` | Python port of the simulator dynamics for closed-loop tests |
+
+Tests:
+
+1. Unit tests check that B times its inverse is the identity, priority scaling, thruster masks, and thrust map round trips.
+2. Estimator tests feed synthetic IMU and sonar streams with delays, dropouts and hoop echoes.
+3. Closed-loop simulation tests run controller against `sim/plant.py` with disturbance steps of 0.5 N and 0.02 N·m, a steady 0.3 N tether pull, ±30% thrust error and ±50% added mass error. The section 1 targets are the pass criteria.
+4. Calibration tests run CAL_DIVE against the plant model with known parameters and check that each fit recovers them within 10%.
+5. Hardware-in-the-loop tests use the ESP32 and Pi on the bench, propellers removed, to check timing under vision load.
+6. Pool tests come in order: attitude only, then height, then all axes, then disturbances by hand and by tether.
+
+A thin websocket bridge can drive the browser simulator from `controlsd` for visual checks. The Python plant model runs the automated tests.
+
+### Delivery phases
+
+1. Cherry-pick protocol v2, Fusion attitude, the reversal scheduler and the IMU fitting tool from `codex/bluerov1-stabilization`. Add `hal/imu.py` at 100 Hz and the logging.
+2. IMU calibration. Attitude and height hold on the vertical group only. Float, ramp and hover tests. Ballast to the bias target.
+3. Thruster bench rig and lookup tables. Full CAL_DIVE fits and derived gains.
+4. Wall-frame position filter, T1, T2 and T6 position loops, disturbance tests.
+5. Setpoint socket, vision measurements in the filter, thruster fault reallocation.
+
+## 7. Open questions and what to revisit
+
+Decisions from the team, 2026-12-03, second round:
+
+6. Vehicle mass is not known yet. The dive measures net buoyancy directly from steady thrust, so mass is not needed to fly. Mass only scales the fitted centre of buoyancy offset, and the controller uses the same product.
+7. IMU sits near the centre of the vehicle. That puts the compass close to the thruster wiring, so `mag_trusted` defaults to false. The operator places the vehicle facing the front wall at the start, and yaw holds on the gyro. The dive's wall sweep measures any offset.
+8. Task: hold one spot. The supervisor runs arm, 5 s delay, 10 s surface calibration, descent at 10 cm/s, hold for a set time, then thrusters off.
+9. Runs are short tests. No long-run thrust or buoyancy adaptation yet.
+10. Raspberry Pi 4.
+11. No bench rig. Thrust uses the default curve, corrected in water.
+12. The calibration dive runs once per vehicle build, not every session.
+
+Decisions from the team, 2026-12-03, first round:
+
+1. Reversal time: the bench calibration measures how fast the H-bridges can reverse. The implementation assumes 0.5 s.
+2. Battery voltage: no sensor will be added. The online thrust scale estimate is required.
+3. SEN0598 beam width: unknown. Step 6 of CAL_DIVE measures it. Until then the filter uses the simulator's 7.5° half-angle.
+4. Start: Wi-Fi command at the surface, then a 5 s delay.
+5. Vision work: committed on `claude/underwater-vision-implementation`. This branch includes it up to `2749f75`.
+
+Revisit as the system grows:
+
+- Move the DIR lines to the ESP32. Free GPIOs exist, and the firmware could then run reversal and watchdog shutdown together without depending on the Pi.
+- Poll the down sonar twice per round, if height hold is too slow at 3.3 Hz.
+- Replace the position PD with MPC once reversal behavior and thrust maps are measured.
+- Use vision hoop pose as the main horizontal reference when the vehicle is away from the walls.
+- Add online estimation of the thrust scale and net buoyancy across a long run, as battery voltage falls and the hull absorbs water.
+
+## 8. Implementation status
+
+Code lives in `raspberry_pi/stabilization/`. It runs on the Pi 4 with numpy, smbus2 and gpiozero. Tests: `test_stabilization`, `test_stabilization_calibration`, `test_identify_motors`, `test_calibrate_imu` and `test_runtime`, about 20 s together.
+
+| Module | Contents |
+|---|---|
+| `params.py` | defaults from the simulator, load and save of `vehicle_params.json`, verification gate |
+| `allocation.py` | B matrix, thrust maps, reversal guard, priority allocator, Pi motor order |
+| `estimation.py` | Mahony attitude filter with compass gates, 9-state wall-frame position filter |
+| `control.py` | `Stabilizer`: attitude and position control, restoring feedforward, allocation and output |
+| `supervisor.py` | run modes and abort rules for a hold-one-spot run |
+| `plant.py` | Python plant and a harness that runs at the real sensor rates |
+| `identify_motors.py` | guided check of which Pi motor drives which thruster, and its direction |
+| `calibrate_imu.py` | IMU bench stage: gyro bias, six poses, mounting rotation, gyro axis check |
+| `calibration/imu.py` | gyro, six-face accelerometer, body rotation, compass ellipsoid and thruster interference fits |
+| `calibration/fit.py` | in-water fits and ballast advice |
+| `calibration/dive.py` | the calibration dive |
+| `runtime/hal.py` | fast IMU reads, ESP32 transaction with status v1 and v2, DIR and PWM output with its own reversal lock |
+| `runtime/command_server.py` | arm, abort, stop and status over TCP port 5005 |
+| `runtime/controlsd.py` | the control process: 100 Hz IMU, 50 Hz control and ESP32, JSONL log, hold or dive mode |
+
+The ESP32 firmware `src/six_motor_i2c.cpp` sends status v2: 32 bytes, with a sequence number and age for each sonar reading. The Pi still accepts v1 firmware, but then assumes every reading is 0.15 s old and spots a new one only when its value changes or 0.3 s pass.
+
+### 8.1 Running it on the vehicle
+
+Stop any other program that uses the I2C bus or the DIR pins first, such as `motor_control.py`. Every step writes a new file and never overwrites one.
+
+1. Flash the ESP32: `pio run -e six-motor-i2c -t upload`.
+2. Motor map, propellers in water or clear of hands: `python3 -m raspberry_pi.stabilization.identify_motors --output motors.json`, then `--verify motors.json`.
+3. IMU, on land with the IMU mounted: `python3 -m raspberry_pi.stabilization.calibrate_imu --params motors.json --output imu.json`. It needs six braced poses of the whole vehicle.
+4. Bench timing with thrusters off: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode dive --dive-output x.json --dry-run --log dry.jsonl`. Arm it, let it run a minute, and check that `overruns` stays 0 in `status`.
+5. Calibration dive in the tank: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode dive --dive-output vehicle.json --log dive.jsonl`. Float the vehicle 1 m from the front wall and 0.45 m from the left wall. From a laptop on the same Wi-Fi, `nc <pi-address> 5005`, then type `arm`. The program prints the report and writes `vehicle.json`. Fix the ballast if the report says so and repeat this step.
+6. Hold: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params vehicle.json --hold-height 0.40 --hold-seconds 60 --log hold.jsonl`, then `arm`.
+
+After `arm`, the vehicle waits 5 s, measures gyro bias for 10 s while floating, levels itself, descends at 10 cm/s once the down sonar sees the floor, and holds. `abort` and `stop` work at any time while the link is up and need no token. `--token` makes `arm` require one. Any fault stops the thrusters and the vehicle floats up. `--realtime` needs root and gives the loop real-time priority, which helps when vision runs on the same Pi.
+
+### 8.2 Simulation results
+
+With the simulator's estimated parameters:
+
+| Test | Result |
+|---|---|
+| Quiet hold | under 1 cm jitter, under 1 degree tilt |
+| 0.5 N push along x | peak 9.4 cm, back within 3 cm in 6 s |
+| 0.02 N m roll and 0.01 N m yaw torque | roll under 3 degrees, yaw under 5 degrees |
+| Plant with 30% weaker thrust and 25 to 30% more added mass | stable, under 5 cm after 20 s |
+| T6 failed | roll and pitch under 3 degrees, height held |
+| Calibration dive against a plant with different true values | masses within 4%, yaw inertia within 4%, net buoyancy and centre of buoyancy within 0.5 mm, beam half-angle within 0.2 degrees |
+| `controlsd` with fake IMU, ESP32 and DIR pins, scrambled motor wiring | arms, descends, holds within 4 cm, finishes, no overruns |
+| Calibration dive through `controlsd`, plant hanging 11 degrees nose up at the surface | completes and recovers the same values as the direct dive |
+
+### 8.3 Changes from the plan above, found while building
+
+- The reversal guard blocks small opposite demands, and the allocator then re-solves without the blocked thruster. Without this, a horizontal thruster sat at zero while the allocator still counted on it.
+- The guard's threshold is 5% of thruster force. A percent threshold sat just above the 8% deadband and blocked almost every correction.
+- The position filter's disturbance state needs process noise 0.2 m/s² per root second. At 0.01 a 0.5 N push moved the vehicle 32 cm.
+- The attitude integrator is limited in torque units. An angle limit clipped it below the moment a 3 mm buoyancy offset needs.
+- The dive measures buoyancy and the centre of buoyancy from the steady thrust at five attitudes by least squares, not from integrator values. This replaces the float and ramp tests.
+- The fits model the 0.12 s thruster lag. Without it, fitted masses read 15 to 30% high.
+- The wall sweep turns 2 degrees per second and stops 3 degrees past the echo edge. A fixed 40 degree sweep left the side beams off their walls long enough to drift into the left wall in simulation, where the clearance abort stopped it.
+- An untrimmed vehicle can hang tilted past the 7.5 degree sonar beam at the surface. DESCEND therefore holds attitude until the tilt stays under 3 degrees for 1 s, and only then gives the down sonar 5 s to report before the stale-sonar abort applies.
+- The position filter drops an axis after 3 s without an accepted echo. Dead reckoning on the accelerometer alone drifted over 1 m during the surface phase, and the descent started from that value.
+- Changing the hold point keeps the attitude integrator. Clearing it let the vehicle fall back to its resting tilt and lose the down echo.
+- The runtime tells the controller the thrust it actually sent. The output layer's own reversal lock sometimes holds a motor at zero, and the position model and the fits need to know.
+- With no bench rig, a verified dive also marks the `motor` section verified, because the fits are in the default curve's units.
+
+### 8.4 Not built or not tested yet
+
+1. Nothing has run on the real vehicle. The first real runs are steps 4 and 5 of section 8.1.
+2. The dive's verification run with the new gains. Step 6 is that check for now.
+3. Compass calibration. The compass stays untrusted, so yaw drifts slowly with the gyro bias left after the surface measurement.
+4. Battery voltage compensation. Thrust falls as the battery drains, and the integrators absorb it.

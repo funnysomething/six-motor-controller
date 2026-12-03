@@ -1,0 +1,328 @@
+"""Control process for one run: hold a spot, or the once-per-build calibration dive.
+
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params vehicle.json --log run.jsonl
+    nc <pi-address> 5005        then type: arm
+
+Rates: IMU 100 Hz, control and ESP32 transaction 50 Hz, compass 10 Hz,
+enclosure pressure 1 Hz. Exits with thrusters stopped. If the ESP32 never
+acknowledges the stop, the DIR lines stay put for 1.1 s so the ESP32's own
+1 s watchdog disables PWM first.
+"""
+
+import argparse
+import json
+import math
+import sys
+import threading
+import time
+
+import numpy as np
+
+from .. import params as P
+from ..allocation import to_pi_order
+from ..calibration.dive import CalibrationDive
+from ..calibration.imu import ImuCorrection
+from ..control import Stabilizer
+from ..estimation import SONAR_DOWN
+from ..supervisor import ABORT, DISARMED, DONE, Health, RunPlan, Supervisor
+from .command_server import CommandServer
+
+IMU_PERIOD = 0.01
+CONTROL_PERIOD = 0.02
+MAG_EVERY = 10  # IMU reads
+PRESSURE_PERIOD = 1.0
+LINK_FAULT_MISSES = 10  # 200 ms without an acknowledgement
+SONAR_FRESH_S = 1.0
+
+
+class Runtime:
+    """The control loop, independent of real hardware so tests can drive it."""
+
+    def __init__(self, params, imu, output, mission, clock=time.monotonic, sleep=time.sleep, log=None):
+        self.params = params
+        self.imu = imu
+        self.output = output
+        self.mission = mission
+        self.stab = mission.stab
+        self.correct = ImuCorrection(params["imu"])
+        self.clock, self.sleep = clock, sleep
+        self.log = log
+        self.imu_reads = 0
+        self.last_imu_at = None
+        self.imu_errors = 0
+        self.pressure_baseline = None
+        self.pressure = None
+        self.next_pressure = 0.0
+        self.last_valid_sonar = [None] * 3  # (measured_at, range_m)
+        self.overruns_in_row = 0
+        self.overruns_total = 0
+        self.last_sent = [0] * 6
+        self.last_mode = None
+        self.stop_requested = False
+        self.exit_on_done = isinstance(mission, CalibrationDive)
+        self.lock = threading.Lock()
+        self.snapshot = {}
+
+    # Inputs -----------------------------------------------------------------
+
+    def step_imu(self, now):
+        try:
+            gyro, accel = self.imu.read_motion()
+        except OSError:
+            self.imu_errors += 1
+            return
+        gyro_b, accel_b = self.correct.gyro(gyro), self.correct.accel(accel)
+        mag_b = None
+        self.imu_reads += 1
+        if self.params["imu"]["mag_trusted"] and self.imu_reads % MAG_EVERY == 0:
+            raw = self.imu.read_mag()
+            if raw is not None:
+                mag_b = self.correct.mag(raw, self._thruster_percents())
+        self.stab.imu(now, gyro_b, accel_b, mag_b)
+        self.mission.record_imu(gyro_b, accel_b)
+        self.last_imu_at = now
+
+    def _thruster_percents(self):
+        """Last sent Pi-order percents back in thruster order, for compass interference."""
+        return [self.last_sent[m - 1] for m in self.params["motor"]["pi_motor"]]
+
+    def _sonar(self, now, samples):
+        for sensor, range_m, age in samples or ():
+            self.stab.sonar(sensor, range_m, age)
+            if range_m is not None:
+                self.last_valid_sonar[sensor] = (now - age, range_m)
+
+    def _health(self, now):
+        ages, ranges = [], []
+        for sample in self.last_valid_sonar:
+            age = math.inf if sample is None else now - sample[0]
+            ages.append(age)
+            ranges.append(sample[1] if age < SONAR_FRESH_S else None)
+        rise = 0.0
+        if self.pressure is not None and self.pressure_baseline is not None:
+            rise = self.pressure - self.pressure_baseline
+        return Health(imu_age_s=math.inf if self.last_imu_at is None else now - self.last_imu_at,
+                      link_ok=self.output.link.misses_in_row < LINK_FAULT_MISSES,
+                      sonar_age_s=ages, sonar_range_m=ranges, overruns_in_row=self.overruns_in_row,
+                      enclosure_pressure_rise_hPa=rise)
+
+    # Control step -------------------------------------------------------------
+
+    def handle_command(self, command, now):
+        if command == "arm":
+            self.pressure_baseline = self.pressure
+            self.mission.arm(now)
+        elif command in ("abort", "stop"):
+            self.mission.abort(now, "operator " + command)
+            self.stop_requested = command == "stop"
+
+    def step_control(self, now):
+        if now >= self.next_pressure:
+            self.next_pressure = now + PRESSURE_PERIOD
+            pressure = self.imu.read_pressure_hPa()
+            if pressure is not None:
+                self.pressure = pressure
+        health = self._health(now)
+        thruster_percents = self.mission.step(now, health)
+        pi_percents = to_pi_order(thruster_percents, self.params)
+        pause = None
+        coast = getattr(self.mission, "reversal_coast", lambda: None)()
+        if coast is not None:
+            # The calibration dive's reversal test on T1 uses a shorter coast.
+            pause = [self.output.pause] * 6
+            pause[self.params["motor"]["pi_motor"][0] - 1] = coast
+        samples, sent = self.output.apply(pi_percents, pause)
+        self.last_sent = sent
+        self.stab.report_sent(self._thruster_percents())
+        self._sonar(now, samples)
+        self._publish(now, health, thruster_percents, sent, samples)
+
+    def _publish(self, now, health, thruster_percents, sent, samples):
+        stab, mission = self.stab, self.mission
+        roll, pitch, yaw = (math.degrees(v) for v in stab.attitude.euler)
+        position = stab.position.position
+        target = stab.target.position
+        snapshot = dict(
+            t=round(now, 3), mode=mission.mode, reason=mission.reason,
+            rpy_deg=[round(roll, 2), round(pitch, 2), round(yaw, 2)],
+            position_m=[round(v, 3) for v in position], position_fix=list(stab.position.initialized),
+            target_m=None if target is None else [round(v, 3) for v in target],
+            disturbance=[round(v, 4) for v in stab.position.disturbance],
+            thrusters_pct=[round(v, 1) for v in thruster_percents], pi_sent_pct=list(sent),
+            sonar_age_s=[None if math.isinf(a) else round(a, 2) for a in health.sonar_age_s],
+            imu_age_ms=None if math.isinf(health.imu_age_s) else round(health.imu_age_s * 1000, 1),
+            imu_errors=self.imu_errors, link_misses=self.output.link.misses_in_row,
+            firmware_status=self.output.link.version, overruns=self.overruns_total,
+            pressure_rise_hPa=round(health.enclosure_pressure_rise_hPa, 2))
+        with self.lock:
+            self.snapshot = snapshot
+        if self.log is not None:
+            record = dict(snapshot, sonar_new=[[s, r, round(a, 3)] for s, r, a in samples or ()])
+            self.log.write(json.dumps(record) + "\n")
+        if mission.mode != self.last_mode:
+            print(f"[{now:8.2f}] {mission.mode}" + (f": {mission.reason}" if mission.reason else ""), flush=True)
+            self.last_mode = mission.mode
+
+    def status(self):
+        with self.lock:
+            return dict(self.snapshot)
+
+    # Loop -----------------------------------------------------------------------
+
+    def run(self, commands=None, until=None):
+        """Run until a stop command, or until `until` seconds on the clock."""
+        next_imu = next_control = self.clock()
+        while not self.stop_requested and (until is None or self.clock() < until):
+            if self.exit_on_done and self.mission.mode == DONE:
+                break
+            now = self.clock()
+            if now >= next_imu:
+                self.step_imu(now)
+                next_imu += IMU_PERIOD
+                if now - next_imu > 5 * IMU_PERIOD:
+                    next_imu = now + IMU_PERIOD
+            now = self.clock()
+            if now >= next_control:
+                late = now - next_control
+                if late > CONTROL_PERIOD / 2:
+                    self.overruns_in_row += 1
+                    self.overruns_total += 1
+                else:
+                    self.overruns_in_row = 0
+                for command in (commands() if commands else ()):
+                    self.handle_command(command, now)
+                self.step_control(now)
+                next_control += CONTROL_PERIOD
+                if now - next_control > 5 * CONTROL_PERIOD:
+                    next_control = now + CONTROL_PERIOD
+            wait = min(next_imu, next_control) - self.clock()
+            if wait > 0:
+                self.sleep(wait)
+
+
+def build_mission(params, args):
+    stab = Stabilizer(params)
+    plan = RunPlan(hold_height_m=args.hold_height, hold_seconds=args.hold_seconds,
+                   start_delay_s=args.start_delay)
+    if args.mode == "dive":
+        plan.hold_seconds = math.inf
+        return CalibrationDive(stab, plan)
+    return Supervisor(stab, plan)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--params", required=True, help="vehicle parameters JSON")
+    parser.add_argument("--mode", choices=("hold", "dive"), default="hold")
+    parser.add_argument("--hold-height", type=float, default=0.40, help="metres above the floor")
+    parser.add_argument("--hold-seconds", type=float, default=60.0)
+    parser.add_argument("--start-delay", type=float, default=5.0)
+    parser.add_argument("--log", help="JSONL log, one line per control step")
+    parser.add_argument("--dive-output", help="new parameters file for the calibration dive's results")
+    parser.add_argument("--port", type=int, default=5005)
+    parser.add_argument("--token", help="required after 'arm' when set")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="never drive thrusters: PWM stays zero, everything else runs (bench timing)")
+    parser.add_argument("--allow-unverified", action="store_true",
+                        help="accept unverified calibration; only together with --dry-run")
+    parser.add_argument("--bus", type=int, default=1)
+    parser.add_argument("--gpiochip", type=int)
+    parser.add_argument("--pwm-map", help="ESP32 PWM channels for Pi motors 1-6, as in motor_control.py")
+    parser.add_argument("--realtime", action="store_true", help="SCHED_FIFO priority (needs root or CAP_SYS_NICE)")
+    args = parser.parse_args(argv)
+    if args.allow_unverified and not args.dry_run:
+        parser.error("--allow-unverified needs --dry-run: do not drive thrusters on estimates")
+    if args.mode == "dive" and not args.dive_output:
+        parser.error("--mode dive needs --dive-output")
+
+    params = P.load(args.params)
+    # The dive measures hydro and sonar, so it needs only the IMU calibration and
+    # the motor map. require_verified always checks the motor map.
+    sections = ("imu",) if args.mode == "dive" else ("imu", "sonar", "motor", "hydro")
+    try:
+        P.require_verified(params, sections)
+    except RuntimeError as error:
+        if not args.allow_unverified:
+            print(error, file=sys.stderr)
+            return 1
+        print(f"Warning: {error}. Dry run only.", file=sys.stderr)
+
+    from ... import motor_control as mc
+    try:
+        from gpiozero import DigitalOutputDevice
+        from smbus2 import SMBus, i2c_msg
+    except ImportError:
+        print("Install dependencies: sudo apt install python3-gpiozero python3-smbus2", file=sys.stderr)
+        return 1
+    from .hal import Esp32Link, FastImu, MotorOutput
+
+    if args.realtime:
+        try:
+            import os
+            os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(50))
+        except (AttributeError, PermissionError, OSError) as error:
+            print(f"Real-time priority not set: {error}", file=sys.stderr)
+
+    pwm_map = mc.parse_pwm_map(args.pwm_map) if args.pwm_map else mc.DEFAULT_PWM_MAP
+    mission = build_mission(params, args)
+    log = open(args.log, "a", buffering=1 << 16) if args.log else None
+    pin_factory = mc.make_gpio_factory(args.gpiochip)
+    outputs = []
+    server = None
+    released_safely = False
+    try:
+        with SMBus(args.bus) as bus:
+            link = Esp32Link(bus, i2c_msg, mc.I2C_ADDRESS, pwm_map)
+            # Claim DIR only after the ESP32 acknowledges zero PWM, as motor_control.py does.
+            deadline = time.monotonic() + 2.0
+            while link.transact([0] * 6) is None:
+                if time.monotonic() > deadline:
+                    raise OSError("ESP32 did not acknowledge zero PWM; check I2C and firmware")
+            make_output = mc.make_output_factory(pin_factory, DigitalOutputDevice)
+            for pin in mc.DIRECTION_PINS:
+                outputs.append(make_output(pin, initial_value=False))
+            output = MotorOutput(link, outputs, pause_s=params["motor"]["reversal_s"])
+            output.enabled = not args.dry_run
+            imu = FastImu(bus)
+            for group, error in imu.optional_error.items():
+                print(f"{group} unavailable: {error}", file=sys.stderr)
+            runtime = Runtime(params, imu, output, mission, log=log)
+            server = CommandServer(runtime.status, port=args.port, token=args.token).start()
+            print(f"Ready in {args.mode} mode{' (dry run)' if args.dry_run else ''}. "
+                  f"Status v{link.version} firmware. Commands on TCP port {server.port}: status, arm, abort, stop.")
+            try:
+                runtime.run(commands=server.pending)
+            finally:
+                for _ in range(50):
+                    samples, _ = output.stop()
+                    if samples is not None:
+                        released_safely = True
+                        break
+            if args.mode == "dive" and mission.result is not None:
+                print("\n".join(mission.result["report"]))
+                P.save(mission.result["params"], args.dive_output)
+                print(f"Wrote {args.dive_output}. Review the report before using it.")
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    except Exception as error:
+        print(f"controlsd error: {error}", file=sys.stderr)
+        return 1
+    finally:
+        if server is not None:
+            server.close()
+        if not released_safely and outputs:
+            time.sleep(1.1)  # let the ESP32 watchdog zero PWM before DIR changes
+        for out in outputs:
+            try:
+                out.off()
+                out.close()
+            except Exception:
+                pass
+        pin_factory.close()
+        if log is not None:
+            log.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,158 @@
+"""Vehicle parameters: defaults from the simulator, overridden by calibration.
+
+Every calibration stage writes one section of vehicle_params.json. Defaults are
+estimates. `require_verified` stops the vehicle arming on estimates alone.
+"""
+
+import copy
+import json
+from pathlib import Path
+
+SCHEMA = 1
+
+# Positions in metres, body axes. Positive force is along `axis`. Vertical
+# thrusters push up for positive force. `forward_sign` is the force sign the
+# propeller produces when spinning in its efficient direction: the vertical
+# group is mounted so that pushing down is forward, which the positive buoyancy
+# bias needs continuously. `spin` is the reaction torque sign along `axis`.
+DEFAULT_THRUSTERS = [
+    dict(id=1, position=[0.0, 0.104, 0.0], axis=[1, 0, 0], spin=1, forward_sign=1),
+    dict(id=2, position=[0.0, -0.104, 0.0], axis=[1, 0, 0], spin=-1, forward_sign=1),
+    dict(id=3, position=[0.125, 0.095, 0.0], axis=[0, 0, -1], spin=1, forward_sign=-1),
+    dict(id=4, position=[0.125, -0.095, 0.0], axis=[0, 0, -1], spin=-1, forward_sign=-1),
+    dict(id=5, position=[-0.125, 0.0, 0.0], axis=[0, 0, -1], spin=-1, forward_sign=-1),
+    dict(id=6, position=[0.0, 0.0, 0.065], axis=[0, 1, 0], spin=1, forward_sign=1),
+]
+
+DEFAULTS = {
+    "schema": SCHEMA,
+    "calibration_id": None,
+    "imu": {
+        # Accelerometer axes to body axes. Gyro and compass use their own
+        # rotation when set, because the chips on one board can differ.
+        "body_rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        "gyro_rotation": None,
+        "mag_rotation": None,
+        "gyro_bias_rad_s": [0.0, 0.0, 0.0],
+        "accel_bias_g": [0.0, 0.0, 0.0],
+        "accel_scale": [1.0, 1.0, 1.0],
+        "mag_hard": [0.0, 0.0, 0.0],
+        "mag_soft": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+        "mag_motor_comp": [[0.0] * 6 for _ in range(3)],
+        "mag_trusted": False,
+        "verified": False,
+    },
+    "sonar": {
+        # Front, left, down. Beams along body +X, -Y and +Z.
+        "positions_m": [[0.2072, 0.065, 0.0], [0.0, -0.127, 0.0], [0.0, 0.0, 0.095]],
+        "axes": [[1, 0, 0], [0, -1, 0], [0, 0, 1]],
+        "valid_beam_deg": 7.5,
+        "heading_zero_rad": 0.0,
+        "verified": False,
+    },
+    "thrusters": copy.deepcopy(DEFAULT_THRUSTERS),
+    "motor": {
+        # BM70 thrust at 28 W is unpublished. 2 N is the simulator estimate.
+        "max_forward_N": 2.0,
+        "reverse_ratio": 0.8,
+        "deadband_pct": 8.0,
+        "tau_s": 0.12,
+        "reversal_s": 0.5,
+        # Pi motor number (motor_control.py order) driving T1..T6, and the sign
+        # that makes a Pi command spin it forward. Set by identify_motors.py.
+        "pi_motor": [1, 2, 3, 4, 5, 6],
+        "map_verified": False,
+        "polarity": [1, 1, 1, 1, 1, 1],
+        "water_scale": [1.0] * 6,
+        "measured_reversal_s": None,
+        "verified": False,
+    },
+    "hydro": {
+        "mass_kg": 3.2,
+        "net_buoyancy_N": 0.5,  # positive floats
+        "r_cb_m": [0.0, 0.0, -0.012],  # centre of buoyancy relative to the centre of gravity
+        "m_eff": [3.9, 4.7, 5.0],
+        "i_eff": [0.029, 0.070, 0.080],
+        "drag_lin": [1.5, 3.5, 4.0],
+        "drag_quad": [10.0, 24.0, 30.0],
+        "ang_drag_lin": [0.08, 0.12, 0.15],
+        "ang_drag_quad": [0.10, 0.18, 0.20],
+        "k_q_Nm_per_N": 0.002,
+        "verified": False,
+    },
+    "control": {
+        "attitude_bandwidth_rad_s": 3.0,
+        "position_bandwidth_rad_s": 0.6,
+        "damping": 0.8,
+        "max_tilt_rate_rad_s": 0.52,
+        "max_speed_m_s": 0.10,
+        "max_force_N": [1.5, 1.0, 2.0],
+    },
+}
+
+BUOYANCY_TARGET_N = (0.4, 0.8)
+
+
+def _merge(base, override):
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+def defaults():
+    return copy.deepcopy(DEFAULTS)
+
+
+def make_params(override=None):
+    params = defaults()
+    if override:
+        _merge(params, copy.deepcopy(override))
+    validate(params)
+    return params
+
+
+def load(path):
+    with open(path) as handle:
+        data = json.load(handle)
+    if data.get("schema") != SCHEMA:
+        raise ValueError(f"{path}: schema {data.get('schema')!r}, expected {SCHEMA}")
+    return make_params(data)
+
+
+def save(params, path):
+    """Write a new file. Never overwrite calibration results."""
+    path = Path(path)
+    if path.exists():
+        raise FileExistsError(f"{path} exists; choose a new output file")
+    validate(params)
+    path.write_text(json.dumps(params, indent=2) + "\n")
+
+
+def validate(params):
+    thrusters = params["thrusters"]
+    if len(thrusters) != 6:
+        raise ValueError("Six thrusters are required")
+    for key in ("polarity", "water_scale"):
+        if len(params["motor"][key]) != 6:
+            raise ValueError(f"motor.{key} needs six values")
+    if sorted(params["motor"]["pi_motor"]) != [1, 2, 3, 4, 5, 6]:
+        raise ValueError("motor.pi_motor must use each Pi motor 1-6 exactly once")
+    if any(p not in (1, -1) for p in params["motor"]["polarity"]):
+        raise ValueError("motor.polarity values must be 1 or -1")
+    for key in ("m_eff", "i_eff", "drag_lin", "drag_quad"):
+        values = params["hydro"][key]
+        if len(values) != 3 or any(v < 0 for v in values):
+            raise ValueError(f"hydro.{key} needs three non-negative values")
+    if params["hydro"]["mass_kg"] <= 0:
+        raise ValueError("hydro.mass_kg must be positive")
+
+
+def require_verified(params, sections=("imu", "sonar", "motor", "hydro")):
+    missing = [name for name in sections if not params[name].get("verified")]
+    if not params["motor"].get("map_verified"):
+        missing.append("motor map (run identify_motors.py)")
+    if missing:
+        raise RuntimeError("Calibration not verified: " + ", ".join(missing))

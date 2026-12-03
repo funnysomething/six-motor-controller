@@ -1,0 +1,178 @@
+"""Mission modes and abort rules for a hold-one-spot run (design section 3.6).
+
+The operator arms over Wi-Fi at the surface. Wi-Fi does not work underwater,
+so nothing here depends on the link after arming. Every abort zeroes the
+thrusters and latches; positive buoyancy brings the vehicle up.
+"""
+
+from dataclasses import dataclass, field
+import math
+
+import numpy as np
+
+from .control import Target
+from .estimation import SONAR_DOWN
+
+DISARMED, START_DELAY, SURFACE_CAL, DESCEND, HOLD, DONE, ABORT = (
+    "DISARMED", "START_DELAY", "SURFACE_CAL", "DESCEND", "HOLD", "DONE", "ABORT")
+
+
+@dataclass
+class Health:
+    """Filled by the runtime each control step."""
+    imu_age_s: float = 0.0
+    link_ok: bool = True
+    sonar_age_s: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    sonar_range_m: list = field(default_factory=lambda: [None, None, None])
+    overruns_in_row: int = 0
+    enclosure_pressure_rise_hPa: float = 0.0
+
+
+@dataclass
+class RunPlan:
+    hold_height_m: float = 0.40
+    hold_seconds: float = 60.0
+    start_delay_s: float = 5.0
+    surface_cal_s: float = 10.0
+    descend_timeout_s: float = 30.0
+    min_clearance_m: float = 0.10
+    max_tilt_rad: float = math.radians(30)
+    imu_timeout_s: float = 0.05
+    down_sonar_timeout_s: float = 2.0
+    # At the surface an untrimmed vehicle can hang tilted past the sonar beam,
+    # so DESCEND first levels it and allows this long for a down echo.
+    first_fix_timeout_s: float = 5.0
+    level_tilt_rad: float = math.radians(3)
+    level_hold_s: float = 1.0
+    max_pressure_rise_hPa: float = 20.0
+    max_overruns: int = 3
+
+
+class Supervisor:
+    def __init__(self, stabilizer, plan=None):
+        self.stab = stabilizer
+        self.plan = plan or RunPlan()
+        self.mode = DISARMED
+        self.mode_since = 0.0
+        self.reason = ""
+        self.gyro_samples = []
+        self.accel_samples = []
+        self._last_descend = None
+        self._level_since = None
+        self._levelled_at = None
+
+    def _enter(self, mode, now, reason=""):
+        self.mode, self.mode_since = mode, now
+        if reason:
+            self.reason = reason
+
+    def arm(self, now):
+        if self.mode in (DISARMED, DONE):
+            self._enter(START_DELAY, now)
+
+    def abort(self, now, reason):
+        if self.mode != ABORT:
+            self._enter(ABORT, now, reason)
+
+    def record_imu(self, gyro_rad_s, accel_g):
+        """The runtime passes every IMU sample here as well as to the stabilizer."""
+        if self.mode == SURFACE_CAL:
+            self.gyro_samples.append(np.asarray(gyro_rad_s, dtype=float))
+            self.accel_samples.append(np.asarray(accel_g, dtype=float))
+
+    def _check(self, now, health):
+        plan = self.plan
+        if health.imu_age_s > plan.imu_timeout_s:
+            return f"IMU sample {health.imu_age_s * 1000:.0f} ms old"
+        if not health.link_ok:
+            return "ESP32 link failed"
+        if health.overruns_in_row >= plan.max_overruns:
+            return "control loop overran"
+        if health.enclosure_pressure_rise_hPa > plan.max_pressure_rise_hPa:
+            return "enclosure pressure rose: possible leak"
+        roll, pitch, _ = self.stab.attitude.euler
+        if max(abs(roll), abs(pitch)) > plan.max_tilt_rad:
+            return f"tilt {math.degrees(max(abs(roll), abs(pitch))):.0f} deg"
+        if self.mode in (DESCEND, HOLD):
+            levelling = self.mode == DESCEND and (
+                self._levelled_at is None or now - self._levelled_at < plan.first_fix_timeout_s)
+            if health.sonar_age_s[SONAR_DOWN] > plan.down_sonar_timeout_s and not levelling:
+                return "down sonar stale"
+            for sensor, value in enumerate(health.sonar_range_m):
+                if value is not None and value < plan.min_clearance_m:
+                    return f"sonar {sensor + 1} reads {value * 100:.0f} cm"
+        return None
+
+    def step(self, now, health):
+        """Returns signed motor percents for this control step."""
+        if self.mode in (START_DELAY, SURFACE_CAL, DESCEND, HOLD):
+            fault = self._check(now, health)
+            if fault:
+                self.abort(now, fault)
+        elapsed = now - self.mode_since
+        plan = self.plan
+        if self.mode == START_DELAY and elapsed >= plan.start_delay_s:
+            self.gyro_samples, self.accel_samples = [], []
+            self._enter(SURFACE_CAL, now)
+        elif self.mode == SURFACE_CAL and elapsed >= plan.surface_cal_s:
+            if len(self.gyro_samples) > 10:
+                self.stab.attitude.bias = np.mean(self.gyro_samples, axis=0)
+                self.stab.attitude.initialize(np.mean(self.accel_samples, axis=0), self.stab.attitude.yaw)
+            self.stab.reset_control()
+            # Hold attitude only until the down sonar gives a height fix.
+            self.stab.target = Target(yaw=self.stab.attitude.yaw)
+            self._last_descend = None
+            self._level_since = self._levelled_at = None
+            self._enter(DESCEND, now)
+        elif self.mode == DESCEND:
+            self._descend(now)
+            if elapsed > plan.descend_timeout_s:
+                self.abort(now, "descent timed out")
+        extra = None
+        if self.mode == HOLD:
+            extra = self.hold_step(now, elapsed)
+
+        if self.mode in (DESCEND, HOLD):
+            percents, _ = self.stab.step(now, extra_wrench=extra)
+            return self.override_outputs(now, percents)
+        return self.stab.idle(now)
+
+    def hold_step(self, now, elapsed):
+        """Hold the spot for the planned time. Returns an extra test wrench or None."""
+        if elapsed >= self.plan.hold_seconds:
+            self._enter(DONE, now, "hold complete")
+        return None
+
+    def override_outputs(self, now, percents):
+        """Calibration tests replace thruster outputs here."""
+        return percents
+
+    def _descend(self, now):
+        """Lower the height target at the speed limit, then hold all axes."""
+        stab = self.stab
+        goal_z = -self.plan.hold_height_m
+        target = stab.target.position
+        speed = stab.params["control"]["max_speed_m_s"]
+        dt = 0.0 if self._last_descend is None else min(0.1, now - self._last_descend)
+        self._last_descend = now
+        if self._levelled_at is None:
+            # Level first: a tilted vehicle can point its sonars past the walls.
+            roll, pitch, _ = stab.attitude.euler
+            if max(abs(roll), abs(pitch)) > self.plan.level_tilt_rad:
+                self._level_since = None
+            elif self._level_since is None:
+                self._level_since = now
+            elif now - self._level_since >= self.plan.level_hold_s:
+                self._levelled_at = now
+            return
+        if not stab.position.initialized[2]:
+            return
+        if stab.target.position is None:
+            stab.hold_here(axes=(False, False, True))
+            target = stab.target.position
+        step = speed * dt
+        target[2] += max(-step, min(step, goal_z - target[2]))
+        if abs(stab.position.position[2] - goal_z) < 0.05 and all(stab.position.initialized):
+            stab.hold_here(axes=(True, True, True))
+            stab.target.position[2] = goal_z
+            self._enter(HOLD, now)
