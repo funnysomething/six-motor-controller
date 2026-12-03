@@ -41,26 +41,17 @@ class Message:
 
 
 class FakeEsp32Bus:
-    """Applies a command, then answers reads with status v1 or v2. The first read is stale."""
+    """Behaves like the classic ESP32 slave: each read returns the status prepared at the previous read."""
 
     def __init__(self, version=2, ack=True):
         self.version = version
         self.ack = ack
         self.applied = bytes(6)
         self.sequence = bytes(4)
-        self.stale_reads = 0
         self.blocks = [(0, 0, 0, 255)] * 3  # state, sequence, mm, age
+        self.prepared = bytes(32)
 
-    def i2c_rdwr(self, msg):
-        if not msg.is_read:
-            if self.ack:
-                self.sequence, self.applied = bytes(msg[2:6]), bytes(msg[6:12])
-                self.stale_reads = 1
-            return
-        if self.stale_reads:
-            self.stale_reads -= 1
-            msg.extend(bytes(32))
-            return
+    def status(self):
         head = bytes((0x5A, self.version)) + self.sequence + bytes((0,)) + self.applied
         status = head + bytes((checksum(head),))
         if self.version == 2:
@@ -72,7 +63,15 @@ class FakeEsp32Bus:
                 block = bytes((0xD1 + sensor, state)) + mm.to_bytes(2, "little")
                 check = checksum(status + block) if sensor == 0 else checksum(block)
                 status += block + bytes((check,))
-        msg.extend(status.ljust(32, b"\0"))
+        return status.ljust(32, b"\0")
+
+    def i2c_rdwr(self, msg):
+        if not msg.is_read:
+            if self.ack:
+                self.sequence, self.applied = bytes(msg[2:6]), bytes(msg[6:12])
+            return
+        msg.extend(self.prepared)
+        self.prepared = self.status()
 
 
 class Clock:
@@ -111,7 +110,7 @@ class LinkTest(unittest.TestCase):
         samples = link.transact([10, 0, 0, 0, 0, 0])
         self.assertEqual(bus.applied, bytes((0, 0, 0, 10, 0, 0)))  # Pi motor 1 -> channel 4
         self.assertEqual([(s, r) for s, r, _ in samples], [(0, 1.234), (1, None)])
-        self.assertAlmostEqual(samples[0][2], 0.12, places=3)  # block age plus the status read
+        self.assertAlmostEqual(samples[0][2], 0.122, places=3)  # block age plus the 2 ms since the reply was prepared
         self.assertEqual(link.transact([0] * 6), [])  # same sequences: nothing new
         bus.blocks[0] = (1, 6, 1240, 2)
         self.assertEqual([s for s, _, _ in link.transact([0] * 6)], [0])
@@ -126,21 +125,23 @@ class LinkTest(unittest.TestCase):
         self.assertEqual(len(link.transact([0] * 6)), 3)
         self.assertEqual(link.version, 1)
 
-    def test_send_then_poll_reads_one_status_a_step_later(self):
+    def test_poll_confirms_the_frame_the_stale_status_describes(self):
         bus = FakeEsp32Bus()
         link = self.link(bus)
         bus.blocks = [(1, 5, 1234, 12), (0, 0, 0, 255), (0, 0, 0, 255)]
-        self.assertEqual(link.poll(), [])  # nothing sent yet
-        link.send([10, 0, 0, 0, 0, 0])
+        self.assertEqual(link.poll(), (None, []))  # nothing sent yet
+        first = link.send([10, 0, 0, 0, 0, 0])
         self.assertEqual(bus.applied, bytes((0, 0, 0, 10, 0, 0)))
-        bus.stale_reads = 0  # a control period later the ESP32 has applied it
-        samples = link.poll()
+        # The first read returns the status prepared before anything was sent.
+        token, _ = link.poll()
+        self.assertIsNone(token)
+        second = link.send([20, 0, 0, 0, 0, 0])
+        token, samples = link.poll()  # prepared at the last read: confirms the first frame
+        self.assertEqual(token, first)
         self.assertEqual([(s, r) for s, r, _ in samples], [(0, 1.234)])
+        link.send([30, 0, 0, 0, 0, 0])
+        self.assertEqual(link.poll()[0], second)
         self.assertEqual(link.misses_in_row, 0)
-        no_ack = self.link(FakeEsp32Bus(ack=False))
-        no_ack.send([0] * 6)
-        self.assertIsNone(no_ack.poll())
-        self.assertEqual(no_ack.misses_in_row, 1)
 
     def test_missing_ack_counts_misses(self):
         link = self.link(FakeEsp32Bus(ack=False))
@@ -149,25 +150,46 @@ class LinkTest(unittest.TestCase):
         self.assertEqual(link.misses_in_row, 2)
 
 
-class FakeLink:
+class LaggedAcks:
+    """Acknowledges, at each poll, the frame sent two sends earlier, as the real ESP32 does."""
+
+    lag = 2
+
+    def _init_acks(self):
+        self.tokens = []
+        self.ack = getattr(self, "ack", True)
+
+    def _sent(self):
+        self.tokens.append(len(self.tokens) + 1)
+        return self.tokens[-1]
+
+    def _acked_token(self):
+        if not self.ack or len(self.tokens) < self.lag:
+            self.misses_in_row += 1 if self.tokens else 0
+            return None
+        self.misses_in_row = 0
+        return self.tokens[-self.lag]
+
+
+class FakeLink(LaggedAcks):
     def __init__(self, clock, ack=True):
         self.clock = clock
         self.ack = ack
         self.frames = []
         self.misses_in_row = 0
         self.version = 2
+        self._init_acks()
 
     def send(self, magnitudes):
         self.frames.append(list(magnitudes))
+        return self._sent()
 
     def poll(self):
-        if not self.frames:
-            return []
-        return [] if self.ack else None
+        return self._acked_token(), []
 
     def transact(self, magnitudes):
-        self.send(magnitudes)
-        return self.poll()
+        self.frames.append(list(magnitudes))
+        return [] if self.ack else None
 
 
 class MotorOutputTest(unittest.TestCase):
@@ -195,9 +217,9 @@ class MotorOutputTest(unittest.TestCase):
             self.assertTrue(self.pins[0].value)  # DIR untouched while it may still spin
         self.assertEqual(sent[0], -40)
         self.assertFalse(self.pins[0].value)
-        # The zero is confirmed a step after it is sent, then the 0.5 s pause runs.
-        self.assertGreaterEqual(flipped_at - zero_sent_at, 0.519)
-        self.assertLess(flipped_at - zero_sent_at, 0.545)
+        # The ESP32 confirms the zero two steps after it is sent, then the 0.5 s pause runs.
+        self.assertGreaterEqual(flipped_at - zero_sent_at, 0.539)
+        self.assertLess(flipped_at - zero_sent_at, 0.565)
 
     def test_unacknowledged_frame_counts_as_running(self):
         self.step([40, 0, 0, 0, 0, 0])
@@ -255,7 +277,7 @@ class PlantImu:
         return 1013.0
 
 
-class PlantLink:
+class PlantLink(LaggedAcks):
     """ESP32 stand-in: PWM magnitudes plus DIR pins drive the plant through the real wiring."""
 
     def __init__(self, plant, params, pins, clock):
@@ -265,12 +287,14 @@ class PlantLink:
         self.next_sonar = clock() + 0.1
         self.sensor = 0
         self.pending = []
+        self._init_acks()
 
     def send(self, magnitudes):
         signed = [m if pin.value else -m for m, pin in zip(magnitudes, self.pins)]
         thruster = [signed[p - 1] for p in self.params["motor"]["pi_motor"]]
         self.plant.set_percents(thruster)
         self.peak = max(getattr(self, "peak", 0), max(abs(v) for v in thruster))
+        return self._sent()
 
     def poll(self):
         now = self.clock()
@@ -282,11 +306,11 @@ class PlantLink:
             self.next_sonar += 0.1
         ready = [p for p in self.pending if now >= p[0] + 0.06]
         self.pending = [p for p in self.pending if now < p[0] + 0.06]
-        return [(sensor, value, now - at) for at, sensor, value in ready]
+        return self._acked_token(), [(sensor, value, now - at) for at, sensor, value in ready]
 
     def transact(self, magnitudes):
         self.send(magnitudes)
-        return self.poll()
+        return self.poll()[1]
 
 
 class PlantClock(Clock):
