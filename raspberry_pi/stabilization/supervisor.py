@@ -246,7 +246,22 @@ class BenchTest(Supervisor):
         plan.push_down_N = 0.0
         plan.max_tilt_rad = math.inf
         plan.stall_s = math.inf
+        plan.surface_cal_s = 5.0
         super().__init__(stabilizer, plan)
+
+    # Gyro spread over the still period, as in the IMU calibration: a hand
+    # resting on it passes, moving it does not.
+    STILL_GYRO_STD = 0.035  # rad/s
+
+    def step(self, now, health):
+        if (self.mode == SURFACE_CAL and now - self.mode_since >= self.plan.surface_cal_s
+                and len(self.gyro_samples) > 10
+                and np.max(np.std(self.gyro_samples, axis=0)) > self.STILL_GYRO_STD):
+            # Moving during the still period gives a wrong gyro bias and a wrong
+            # rest attitude, so start the still period again.
+            self.gyro_samples, self.accel_samples = [], []
+            self._enter(SURFACE_CAL, now, "moved during the still period: set it down and let go")
+        return super().step(now, health)
 
     def _start_hold_without_sonar(self, now):
         stab = self.stab
