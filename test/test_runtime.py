@@ -111,7 +111,7 @@ class LinkTest(unittest.TestCase):
         samples = link.transact([10, 0, 0, 0, 0, 0])
         self.assertEqual(bus.applied, bytes((0, 0, 0, 10, 0, 0)))  # Pi motor 1 -> channel 4
         self.assertEqual([(s, r) for s, r, _ in samples], [(0, 1.234), (1, None)])
-        self.assertAlmostEqual(samples[0][2], 0.12 + 0.004, places=3)
+        self.assertAlmostEqual(samples[0][2], 0.12, places=3)  # block age plus the status read
         self.assertEqual(link.transact([0] * 6), [])  # same sequences: nothing new
         bus.blocks[0] = (1, 6, 1240, 2)
         self.assertEqual([s for s, _, _ in link.transact([0] * 6)], [0])
@@ -125,6 +125,22 @@ class LinkTest(unittest.TestCase):
         self.clock.now += 0.31
         self.assertEqual(len(link.transact([0] * 6)), 3)
         self.assertEqual(link.version, 1)
+
+    def test_send_then_poll_reads_one_status_a_step_later(self):
+        bus = FakeEsp32Bus()
+        link = self.link(bus)
+        bus.blocks = [(1, 5, 1234, 12), (0, 0, 0, 255), (0, 0, 0, 255)]
+        self.assertEqual(link.poll(), [])  # nothing sent yet
+        link.send([10, 0, 0, 0, 0, 0])
+        self.assertEqual(bus.applied, bytes((0, 0, 0, 10, 0, 0)))
+        bus.stale_reads = 0  # a control period later the ESP32 has applied it
+        samples = link.poll()
+        self.assertEqual([(s, r) for s, r, _ in samples], [(0, 1.234)])
+        self.assertEqual(link.misses_in_row, 0)
+        no_ack = self.link(FakeEsp32Bus(ack=False))
+        no_ack.send([0] * 6)
+        self.assertIsNone(no_ack.poll())
+        self.assertEqual(no_ack.misses_in_row, 1)
 
     def test_missing_ack_counts_misses(self):
         link = self.link(FakeEsp32Bus(ack=False))
@@ -141,9 +157,17 @@ class FakeLink:
         self.misses_in_row = 0
         self.version = 2
 
-    def transact(self, magnitudes):
+    def send(self, magnitudes):
         self.frames.append(list(magnitudes))
+
+    def poll(self):
+        if not self.frames:
+            return []
         return [] if self.ack else None
+
+    def transact(self, magnitudes):
+        self.send(magnitudes)
+        return self.poll()
 
 
 class MotorOutputTest(unittest.TestCase):
@@ -153,42 +177,53 @@ class MotorOutputTest(unittest.TestCase):
         self.link = FakeLink(self.clock)
         self.out = MotorOutput(self.link, self.pins, pause_s=0.5, clock=self.clock)
 
-    def test_reversal_waits_for_acknowledged_zero_and_pause(self):
-        _, sent = self.out.apply([40, 0, 0, 0, 0, 0])
-        self.assertEqual(sent[0], 40)
-        self.assertTrue(self.pins[0].value)
+    def step(self, percents):
+        _, sent = self.out.apply(percents)
         self.clock.now += 0.02
-        _, sent = self.out.apply([-40, 0, 0, 0, 0, 0])
-        self.assertEqual(sent[0], 0)
-        self.assertTrue(self.pins[0].value)  # DIR untouched while it may still spin
-        self.clock.now += 0.3
-        _, sent = self.out.apply([-40, 0, 0, 0, 0, 0])
-        self.assertEqual(sent[0], 0)
-        self.clock.now += 0.25
-        _, sent = self.out.apply([-40, 0, 0, 0, 0, 0])
+        return sent
+
+    def test_reversal_waits_for_acknowledged_zero_and_pause(self):
+        self.assertEqual(self.step([40, 0, 0, 0, 0, 0])[0], 40)
+        self.assertTrue(self.pins[0].value)
+        zero_sent_at = self.clock.now  # the next frame carries 0 for motor 1
+        flipped_at = None
+        for _ in range(40):
+            sent = self.step([-40, 0, 0, 0, 0, 0])
+            if sent[0]:
+                flipped_at = self.clock.now - 0.02
+                break
+            self.assertTrue(self.pins[0].value)  # DIR untouched while it may still spin
         self.assertEqual(sent[0], -40)
         self.assertFalse(self.pins[0].value)
+        # The zero is confirmed a step after it is sent, then the 0.5 s pause runs.
+        self.assertGreaterEqual(flipped_at - zero_sent_at, 0.519)
+        self.assertLess(flipped_at - zero_sent_at, 0.545)
 
     def test_unacknowledged_frame_counts_as_running(self):
-        self.out.apply([40, 0, 0, 0, 0, 0])
+        self.step([40, 0, 0, 0, 0, 0])
         self.link.ack = False
-        self.clock.now += 0.02
-        self.out.apply([0] * 6)
-        self.clock.now += 2.0
-        _, sent = self.out.apply([-40, 0, 0, 0, 0, 0])
+        for _ in range(100):
+            sent = self.step([-40, 0, 0, 0, 0, 0])
         self.assertEqual(sent[0], 0)
         self.assertTrue(self.pins[0].value)
 
-    def test_every_command_is_clamped_to_the_limit(self):
-        _, sent = self.out.apply([90, -70, 50, -50, 20, 0])
-        self.assertEqual(sent, [50, -50, 50, -50, 20, 0])
-        self.assertEqual(self.link.frames[-1], [50, 50, 50, 50, 20, 0])
+    def test_stop_waits_for_the_zero_to_be_confirmed(self):
+        self.step([40, 0, 0, 0, 0, 0])
+        self.assertIsNotNone(self.out.stop())
+        self.assertEqual(self.link.frames[-1], [0] * 6)
+        self.link.ack = False
+        self.assertIsNone(self.out.stop())
 
     def test_dry_run_sends_zero(self):
         self.out.enabled = False
         _, sent = self.out.apply([40, -40, 30, 0, 0, 10])
         self.assertEqual(sent, [0] * 6)
         self.assertEqual(self.link.frames[-1], [0] * 6)
+
+    def test_every_command_is_clamped_to_the_limit(self):
+        _, sent = self.out.apply([90, -70, 50, -50, 20, 0])
+        self.assertEqual(sent, [50, -50, 50, -50, 20, 0])
+        self.assertEqual(self.link.frames[-1], [50, 50, 50, 50, 20, 0])
 
 
 class CommandServerTest(unittest.TestCase):
@@ -231,11 +266,13 @@ class PlantLink:
         self.sensor = 0
         self.pending = []
 
-    def transact(self, magnitudes):
+    def send(self, magnitudes):
         signed = [m if pin.value else -m for m, pin in zip(magnitudes, self.pins)]
         thruster = [signed[p - 1] for p in self.params["motor"]["pi_motor"]]
         self.plant.set_percents(thruster)
         self.peak = max(getattr(self, "peak", 0), max(abs(v) for v in thruster))
+
+    def poll(self):
         now = self.clock()
         while now >= self.next_sonar:
             # Report under the ESP32 sensor number the sonar is wired to.
@@ -246,6 +283,10 @@ class PlantLink:
         ready = [p for p in self.pending if now >= p[0] + 0.06]
         self.pending = [p for p in self.pending if now < p[0] + 0.06]
         return [(sensor, value, now - at) for at, sensor, value in ready]
+
+    def transact(self, magnitudes):
+        self.send(magnitudes)
+        return self.poll()
 
 
 class PlantClock(Clock):

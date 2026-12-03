@@ -299,7 +299,7 @@ def main(argv=None):
                 runtime.run(commands=server.pending)
             finally:
                 for _ in range(50):
-                    samples, _ = output.stop()
+                    samples = output.stop()
                     if samples is not None:
                         released_safely = True
                         break

@@ -138,35 +138,74 @@ class Esp32Link:
         self.version = None
         self.misses_in_row = 0
         self.last_ack_at = None
+        self.pending = None  # (sequence, wire) of a frame sent but not yet acknowledged
 
-    def transact(self, magnitudes):
-        """Send PWM magnitudes 0-100. Returns new sonar samples, or None if not acknowledged."""
+    def _wire(self, magnitudes):
         wire = [0] * 6
         for motor, channel in enumerate(self.channel_map):
             wire[channel] = int(magnitudes[motor])
+        return bytes(wire)
+
+    def _write(self, magnitudes):
+        wire = self._wire(magnitudes)
         self.sequence = (self.sequence + 1) & 0xFFFFFFFF
         sequence = self.sequence.to_bytes(4, "little")
-        frame = bytes((0xA5, 1)) + sequence + bytes(wire)
-        sent = self.clock()
+        frame = bytes((0xA5, 1)) + sequence + wire
         self.bus.i2c_rdwr(self.message.write(self.address, frame + bytes((checksum(frame),))))
-        deadline = sent + self.ack_timeout
+        return sequence, wire
+
+    def _read_ack(self, sequence, wire):
+        """Reads status once. Returns new sonar samples if it acknowledges this frame, else None."""
+        started = self.clock()
+        reply = self.message.read(self.address, 32)
+        self.bus.i2c_rdwr(reply)
+        status = bytes(reply)
+        if not (len(status) >= 14 and status[0] == 0x5A and status[1] in (1, 2)
+                and status[2:6] == sequence and status[6] == 0
+                and status[7:13] == wire and status[13] == checksum(status[:13])):
+            return None
+        received = self.clock()
+        self.version = status[1]
+        self.misses_in_row = 0
+        self.last_ack_at = received
+        if status[1] == 2:
+            return self.sonar.update_v2(status, received, received - started)
+        return self.sonar.update_v1(status, received)
+
+    def transact(self, magnitudes):
+        """Send and wait for the acknowledgement. For startup and shutdown.
+
+        Returns new sonar samples, or None if not acknowledged in time.
+        """
+        sequence, wire = self._write(magnitudes)
+        self.pending = None
+        deadline = self.clock() + self.ack_timeout
         while self.clock() < deadline:
             self.sleep(0.002)
-            reply = self.message.read(self.address, 32)
-            self.bus.i2c_rdwr(reply)
-            status = bytes(reply)
-            if (len(status) >= 14 and status[0] == 0x5A and status[1] in (1, 2)
-                    and status[2:6] == sequence and status[6] == 0
-                    and status[7:13] == bytes(wire) and status[13] == checksum(status[:13])):
-                received = self.clock()
-                self.version = status[1]
-                self.misses_in_row = 0
-                self.last_ack_at = received
-                if status[1] == 2:
-                    return self.sonar.update_v2(status, received, received - sent)
-                return self.sonar.update_v1(status, received)
+            samples = self._read_ack(sequence, wire)
+            if samples is not None:
+                return samples
         self.misses_in_row += 1
         return None
+
+    def send(self, magnitudes):
+        """Send a frame without waiting. The next `poll` reads its acknowledgement.
+
+        Waiting in the same step cost two status reads and two sleeps, about
+        11 ms of the 20 ms control period. A step later the ESP32 has long
+        applied the frame, so one read is enough.
+        """
+        self.pending = self._write(magnitudes)
+
+    def poll(self):
+        """Acknowledgement of the last `send`: new sonar samples, or None if not acknowledged."""
+        if self.pending is None:
+            return []
+        samples = self._read_ack(*self.pending)
+        self.pending = None
+        if samples is None:
+            self.misses_in_row += 1
+        return samples
 
 
 class MotorOutput:
@@ -188,12 +227,28 @@ class MotorOutput:
         self.clock = clock
         self.direction = [1 if out.value else -1 for out in direction_outputs]
         self.acked = [0] * 6
+        self.in_flight = None  # magnitudes of the frame sent last step, not yet acknowledged
         self.stopped_at = [-math.inf] * 6
         self.enabled = True
 
     def apply(self, percents, pause_override=None):
-        """Returns (new sonar samples or None, signed percents actually sent)."""
+        """Returns (new sonar samples or None, signed percents actually sent).
+
+        Reads the acknowledgement of the previous step's frame first, so the
+        direction decisions below use what the ESP32 has confirmed, then sends.
+        """
         now = self.clock()
+        samples = self.link.poll()
+        if self.in_flight is not None:
+            for i in range(6):
+                if samples is None:
+                    # The frame may have applied without its acknowledgement:
+                    # assume the motor runs until a zero is acknowledged.
+                    self.acked[i] = max(self.acked[i], self.in_flight[i])
+                    continue
+                if self.acked[i] and not self.in_flight[i]:
+                    self.stopped_at[i] = now
+                self.acked[i] = self.in_flight[i]
         pause = list(pause_override) if pause_override else [self.pause] * 6
         magnitudes, sent = [0] * 6, [0] * 6
         for i, value in enumerate(percents):
@@ -202,25 +257,22 @@ class MotorOutput:
             want = (value > 0) - (value < 0)
             if want and want != self.direction[i]:
                 if self.acked[i] == 0 and now - self.stopped_at[i] >= pause[i]:
-                    # Safe: the last acknowledged PWM for this motor is zero.
+                    # Safe: the ESP32 has confirmed zero PWM for this motor.
                     (self.outputs[i].on if want > 0 else self.outputs[i].off)()
                     self.direction[i] = want
                 else:
                     continue
             magnitudes[i] = abs(value)
             sent[i] = value
-        samples = self.link.transact(magnitudes)
-        for i in range(6):
-            if samples is None:
-                # The frame may have applied without its acknowledgement:
-                # assume the motor runs until a zero is acknowledged.
-                self.acked[i] = max(self.acked[i], magnitudes[i])
-                continue
-            if self.acked[i] and not magnitudes[i]:
-                self.stopped_at[i] = now
-            self.acked[i] = magnitudes[i]
+        self.link.send(magnitudes)
+        self.in_flight = magnitudes
         return samples, sent
 
     def stop(self):
+        """Zero every motor and wait for the ESP32 to confirm. Returns sonar samples or None."""
         self.enabled = False
-        return self.apply([0] * 6)
+        samples = self.link.transact([0] * 6)
+        if samples is not None:
+            self.acked = [0] * 6
+            self.in_flight = None
+        return samples
