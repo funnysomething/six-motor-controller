@@ -140,13 +140,19 @@ def load(path):
     return make_params(data)
 
 
-def save(params, path):
-    """Write a new file. Never overwrite calibration results."""
+def save(params, path, overwrite=False):
+    """Write the parameters. Refuses an existing file unless `overwrite` is set.
+
+    The write goes to a temporary file that then replaces the target, so a
+    crash or power loss leaves either the old file or the new one, never half.
+    """
     path = Path(path)
-    if path.exists():
+    if path.exists() and not overwrite:
         raise FileExistsError(f"{path} exists; choose a new output file")
     validate(params)
-    path.write_text(json.dumps(params, indent=2) + "\n")
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(params, indent=2) + "\n")
+    temporary.replace(path)
 
 
 def validate(params):

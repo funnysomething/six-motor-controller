@@ -1,11 +1,14 @@
 """The IMU bench tool against a fake IMU held by hand: poses off by up to 10 degrees, tremor."""
 
 import math
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 
 from raspberry_pi.stabilization import calibrate_imu
+from raspberry_pi.stabilization import params as P
 from raspberry_pi.stabilization.calibration import imu as fit
 from raspberry_pi.stabilization.mathutil import q_from_euler, q_to_R
 
@@ -28,7 +31,7 @@ class HandHeldImu:
     """
 
     def __init__(self, mount, gyro_mount=None, pose_error_deg=10.0, level_error_deg=0.6,
-                 tremor_rad_s=0.01, never_steady=False, seed=1):
+                 tremor_rad_s=0.01, never_steady=False, seed=1, turn_deg=90.0, gyro_gain=1.0):
         self.mount = mount  # vehicle axes = mount @ sensor axes
         self.gyro_mount = mount if gyro_mount is None else gyro_mount
         self.accel_bias = np.array([0.03, -0.02, 0.05])
@@ -41,6 +44,8 @@ class HandHeldImu:
         self.accel_body = np.array(POSE_ACCEL[0], dtype=float)
         self.handling = 0
         self.turn_samples = 0
+        self.turn_delay = 0
+        self.turn_deg, self.gyro_gain = turn_deg, gyro_gain
 
     def wait(self, message):
         self.handling = 100
@@ -52,7 +57,8 @@ class HandHeldImu:
         elif message.startswith("Step 4"):
             self.accel_body = np.array(POSE_ACCEL[0], dtype=float)
             self.handling = 0
-            self.turn_samples = 100  # 90 deg nose up over 1 s
+            self.turn_delay = 50  # still for 0.5 s, then nose up through `turn_deg` over 1 s
+            self.turn_samples = 100
 
     def read_motion(self):
         rate = self.rng.normal(0, self.tremor, 3)
@@ -61,11 +67,16 @@ class HandHeldImu:
             rate = rate + self.rng.normal(0, 0.3, 3)
             accel = accel + self.rng.normal(0, 0.2, 3)
             self.handling = max(0, self.handling - 1)
-        if self.turn_samples:
-            rate = rate + np.array([0.0, math.pi / 2, 0.0])
+        if self.turn_delay:
+            self.turn_delay -= 1
+        elif self.turn_samples:
+            rate = rate + np.array([0.0, math.radians(self.turn_deg), 0.0])
             self.turn_samples -= 1
+            # Nose up by `turn_deg` about +Y: level (0, 0, -1) g turns toward (1, 0, 0) g.
+            done = math.radians(self.turn_deg) * (100 - self.turn_samples) / 100
+            self.accel_body = np.array([math.sin(done), 0.0, -math.cos(done)])
         raw_accel = self.accel_scale * (self.mount.T @ accel) + self.accel_bias
-        raw_gyro = self.gyro_mount.T @ rate + self.gyro_bias
+        raw_gyro = self.gyro_gain * (self.gyro_mount.T @ rate) + self.gyro_bias
         return raw_gyro, raw_accel
 
 
@@ -112,11 +123,55 @@ class CalibrateImuTest(unittest.TestCase):
         self.assertTrue(section is None or not section["verified"])
         self.assertTrue(any("not held steady" in p for p in problems), problems)
 
+    def test_a_partial_turn_passes_when_the_gyro_agrees(self):
+        section, problems = run(HandHeldImu(np.eye(3), turn_deg=60.0))
+        self.assertEqual(problems, [])
+
+    def test_a_gyro_that_reads_low_fails(self):
+        section, problems = run(HandHeldImu(np.eye(3), turn_deg=90.0, gyro_gain=0.66))
+        self.assertFalse(section["verified"])
+        self.assertTrue(any("gyro measured 59 deg for a 90 deg turn" in p for p in problems), problems)
+
+    def test_a_small_turn_fails(self):
+        section, problems = run(HandHeldImu(np.eye(3), turn_deg=30.0))
+        self.assertTrue(any("step 4 turned 30 deg" in p for p in problems), problems)
+
     def test_gyro_axes_that_differ_from_the_accelerometer_fail(self):
         swapped = np.array([[0.0, 1, 0], [1, 0, 0], [0, 0, -1]])
         section, problems = run(HandHeldImu(np.eye(3), gyro_mount=swapped))
         self.assertFalse(section["verified"])
         self.assertTrue(any("gyro_rotation" in p for p in problems), problems)
+
+
+class OverwriteTest(unittest.TestCase):
+    def section(self, level_tilt_deg=0.0):
+        R = q_to_R(q_from_euler(math.radians(level_tilt_deg), 0.0, 0.0))
+        return {"body_rotation": R.tolist(), "gyro_bias_rad_s": [0.01, 0, 0],
+                "accel_bias_g": [0.02, 0, 0], "accel_scale": [1.01, 1, 1], "verified": True}
+
+    def test_save_replaces_the_file_only_when_asked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "vehicle.json"
+            P.save(P.make_params(), path)
+            with self.assertRaises(FileExistsError):
+                P.save(P.make_params(), path)
+            new, _ = calibrate_imu.apply_section(P.load(path), self.section())
+            P.save(new, path, overwrite=True)
+            self.assertEqual(P.load(path)["imu"]["accel_bias_g"], [0.02, 0, 0])
+            self.assertEqual([p.name for p in Path(folder).iterdir()], ["vehicle.json"])
+
+    def test_small_level_change_keeps_the_dive(self):
+        params = P.make_params({"hydro": {"verified": True}, "motor": {"verified": True}})
+        new, notes = calibrate_imu.apply_section(params, self.section(0.3))
+        self.assertEqual(notes, [])
+        self.assertTrue(new["hydro"]["verified"] and new["motor"]["verified"])
+
+    def test_level_change_after_a_dive_asks_for_a_new_dive(self):
+        params = P.make_params({"hydro": {"verified": True}, "motor": {"verified": True}})
+        new, notes = calibrate_imu.apply_section(params, self.section(2.0))
+        self.assertFalse(new["hydro"]["verified"] or new["motor"]["verified"])
+        self.assertIn("run the calibration dive again", notes[0])
+        self.assertTrue(params["hydro"]["verified"])  # the input is not changed
 
 
 if __name__ == "__main__":

@@ -2,10 +2,10 @@
 
 Run this on land with the IMU mounted in the vehicle, once, and again after
 the IMU is moved. The vehicle can be held by hand: each capture waits until
-it has been steady for 2 s. It writes the `imu` section and marks it verified
-when every check passes:
+it has been steady for 2 s. When every check passes, it replaces the `imu`
+section of the parameters file in place. A failed run writes nothing:
 
-    python -m raspberry_pi.stabilization.calibrate_imu --params motors.json --output imu.json
+    python -m raspberry_pi.stabilization.calibrate_imu --params vehicle.json
 
 Steps, each started with Enter:
   1. Still: gyro bias. The vehicle measures it again at the surface before every run.
@@ -14,14 +14,15 @@ Steps, each started with Enter:
   3. Level, three times: the vehicle's level. This one matters: the controller
      holds whatever is captured here as level. Check it with a bubble level or
      a phone level app on a flat part of the frame.
-  4. A pitch-up turn of about 90 degrees: checks that the gyro's axes match
-     the accelerometer's.
+  4. A pitch-up turn of about 90 degrees: checks the gyro's axes and scale
+     against the angle the accelerometer sees.
 
 The compass is not calibrated here. The controller does not trust it
 (`mag_trusted` is false), because thrusters disturb it at close range.
 """
 
 import argparse
+import copy
 import math
 import sys
 import time
@@ -47,8 +48,11 @@ STEADY_GYRO_STD = 0.035  # rad/s, 2 deg/s: a firm hand-hold passes, a moving veh
 LEVEL_HOLDS = 3
 MAX_LEVEL_SPREAD_DEG = 1.5
 MAX_POSE_ERROR = 0.03  # g
-TURN_S = 6.0
+TURN_S = 8.0
+MIN_TURN_DEG = 45.0
+MAX_GYRO_SCALE_ERROR = 0.1
 MAX_TURN_AXIS_ERROR_DEG = 25.0
+MAX_LEVEL_CHANGE_DEG = 0.5
 
 
 def collect(read_motion, seconds, sleep=time.sleep, rate_hz=RATE_HZ):
@@ -151,13 +155,21 @@ def calibrate(read_motion, wait, say=print, sleep=time.sleep):
     if angle_deg(nose_up, level) < 60:
         problems.append("the nose-up pose is not near vertical; repeat step 2.3")
 
-    wait("Step 4: hold the vehicle level. Press Enter, then within 2 s tip the nose up by about 90 deg "
-         "and hold it there.")
-    gyro_turn, _ = collect(read_motion, TURN_S, sleep)
+    wait("Step 4: hold the vehicle level. Press Enter, then within 1 s tip the nose up by about 90 deg "
+         f"and hold it there until it says done ({TURN_S:.0f} s).")
+    gyro_turn, accel_turn = collect(read_motion, TURN_S, sleep)
+    say("  done")
     _, size, off_axis = turn_check(gyro_turn, bias, R)
-    say(f"  turn {size:.0f} deg, {off_axis:.0f} deg away from the pitch axis")
-    if not 60 <= size <= 120:
-        problems.append(f"step 4 turned {size:.0f} deg; turn the nose up about 90 deg")
+    # The accelerometer's start and end holds give the angle actually turned,
+    # so the turn need not be exactly 90 degrees, and the gyro's scale is checked.
+    actual = angle_deg(corrected(accel_turn[:30]), corrected(accel_turn[-100:]))
+    say(f"  gyro {size:.0f} deg, accelerometer {actual:.0f} deg, {off_axis:.0f} deg away from the pitch axis")
+    if actual < MIN_TURN_DEG:
+        problems.append(f"step 4 turned {actual:.0f} deg; start level, tip the nose up about 90 deg "
+                        "within 1 s and hold it until the step says done")
+    elif abs(size / actual - 1) > MAX_GYRO_SCALE_ERROR:
+        problems.append(f"the gyro measured {size:.0f} deg for a {actual:.0f} deg turn; check the gyro "
+                        "range setting, or repeat step 4 holding still at both ends")
     elif off_axis > MAX_TURN_AXIS_ERROR_DEG:
         problems.append("the gyro's axes do not match the accelerometer's: set imu.gyro_rotation "
                         "from the board's axis markings")
@@ -172,10 +184,32 @@ def calibrate(read_motion, wait, say=print, sleep=time.sleep):
     return section, problems
 
 
+def apply_section(params, section, max_level_change_deg=MAX_LEVEL_CHANGE_DEG):
+    """Replace the imu section. Returns (new params, notes for the operator).
+
+    The calibration dive's buoyancy offset fit is measured against the IMU's
+    level. If a verified dive exists and level moves, that fit no longer
+    holds, so hydro and motor lose their verified flags until the dive runs again.
+    """
+    new = copy.deepcopy(params)
+    notes = []
+    old_down = np.asarray(params["imu"]["body_rotation"], dtype=float)[2]
+    new_down = np.asarray(section["body_rotation"], dtype=float)[2]
+    change = angle_deg(old_down, new_down)
+    if params["hydro"].get("verified") and change > max_level_change_deg:
+        new["hydro"]["verified"] = False
+        new["motor"]["verified"] = False
+        notes.append(f"level moved {change:.1f} deg since the calibration dive, so its buoyancy fit no "
+                     "longer applies: run the calibration dive again before holding")
+    new["imu"].update(section)
+    return new, notes
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--params", help="existing vehicle parameters, such as the motor map file")
-    parser.add_argument("--output", required=True, help="new parameters file to write")
+    parser.add_argument("--params", required=True,
+                        help="vehicle parameters file; its imu section is replaced in place")
+    parser.add_argument("--output", help="write to this file instead, replacing it if it exists")
     parser.add_argument("--bus", type=int, default=1)
     args = parser.parse_args(argv)
     try:
@@ -185,20 +219,21 @@ def main(argv=None):
         return 1
     from .runtime.hal import FastImu
 
-    params = P.load(args.params) if args.params else P.make_params()
+    params = P.load(args.params)
     with SMBus(args.bus) as bus:
         imu = FastImu(bus)
         section, problems = calibrate(imu.read_motion, wait=input)
-    if section is None:
-        print("\nNo file written:\n  " + "\n  ".join(problems))
+    if section is None or problems:
+        # A failed calibration never replaces a working one.
+        print("\nNothing written; the previous IMU calibration is unchanged. Problems:\n  "
+              + "\n  ".join(problems))
         return 1
-    params["imu"].update(section)
-    P.save(params, args.output)
-    print(f"\nWrote {args.output}.")
-    if problems:
-        print("imu is NOT verified, so the vehicle will not arm:\n  " + "\n  ".join(problems))
-        return 1
-    print("imu verified.")
+    output = args.output or args.params
+    new, notes = apply_section(params, section)
+    P.save(new, output, overwrite=True)
+    print(f"\nimu verified. Updated {output}.")
+    for note in notes:
+        print("Note: " + note)
     return 0
 
 
