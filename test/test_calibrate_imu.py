@@ -23,15 +23,16 @@ def tilt(rng, degrees):
 
 
 class HandHeldImu:
-    """A fake IMU in a vehicle held by hand.
+    """A fake IMU in a vehicle held by hand, on a simulated clock.
 
     Each capture starts with 1 s of handling, then settles into a hold with
     tremor. Poses are off by up to `pose_error_deg`; level holds by up to
-    `level_error_deg`.
+    `level_error_deg`. Every read takes `read_s` of clock time, as I2C does.
     """
 
     def __init__(self, mount, gyro_mount=None, pose_error_deg=10.0, level_error_deg=0.6,
-                 tremor_rad_s=0.01, never_steady=False, seed=1, turn_deg=90.0, gyro_gain=1.0):
+                 tremor_rad_s=0.01, never_steady=False, seed=1, turn_deg=90.0, gyro_gain=1.0,
+                 read_s=0.003):
         self.mount = mount  # vehicle axes = mount @ sensor axes
         self.gyro_mount = mount if gyro_mount is None else gyro_mount
         self.accel_bias = np.array([0.03, -0.02, 0.05])
@@ -41,14 +42,21 @@ class HandHeldImu:
         self.pose_error, self.level_error = pose_error_deg, level_error_deg
         self.tremor = tremor_rad_s
         self.never_steady = never_steady
-        self.accel_body = np.array(POSE_ACCEL[0], dtype=float)
-        self.handling = 0
-        self.turn_samples = 0
-        self.turn_delay = 0
         self.turn_deg, self.gyro_gain = turn_deg, gyro_gain
+        self.read_s = read_s
+        self.now = 0.0
+        self.accel_body = np.array(POSE_ACCEL[0], dtype=float)
+        self.handling_until = 0.0
+        self.turn_start = None
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
 
     def wait(self, message):
-        self.handling = 100
+        self.handling_until = self.now + 1.0
         if message.startswith("Step 2."):
             pose = int(message[7]) - 1
             self.accel_body = tilt(self.rng, self.pose_error) @ np.array(POSE_ACCEL[pose], dtype=float)
@@ -56,32 +64,31 @@ class HandHeldImu:
             self.accel_body = tilt(self.rng, self.level_error) @ np.array(POSE_ACCEL[0], dtype=float)
         elif message.startswith("Step 4"):
             self.accel_body = np.array(POSE_ACCEL[0], dtype=float)
-            self.handling = 0
-            self.turn_delay = 50  # still for 0.5 s, then nose up through `turn_deg` over 1 s
-            self.turn_samples = 100
+            self.handling_until = self.now
+            self.turn_start = self.now + 0.5  # still for 0.5 s, then nose up over 1 s
 
     def read_motion(self):
+        self.now += self.read_s
         rate = self.rng.normal(0, self.tremor, 3)
         accel = self.accel_body + self.rng.normal(0, 0.01, 3)
-        if self.handling or self.never_steady:
+        if self.now < self.handling_until or self.never_steady:
             rate = rate + self.rng.normal(0, 0.3, 3)
             accel = accel + self.rng.normal(0, 0.2, 3)
-            self.handling = max(0, self.handling - 1)
-        if self.turn_delay:
-            self.turn_delay -= 1
-        elif self.turn_samples:
-            rate = rate + np.array([0.0, math.radians(self.turn_deg), 0.0])
-            self.turn_samples -= 1
+        if self.turn_start is not None:
             # Nose up by `turn_deg` about +Y: level (0, 0, -1) g turns toward (1, 0, 0) g.
-            done = math.radians(self.turn_deg) * (100 - self.turn_samples) / 100
-            self.accel_body = np.array([math.sin(done), 0.0, -math.cos(done)])
+            progress = min(1.0, max(0.0, self.now - self.turn_start))
+            if 0.0 < self.now - self.turn_start < 1.0:
+                rate = rate + np.array([0.0, math.radians(self.turn_deg), 0.0])
+            done = math.radians(self.turn_deg) * progress
+            accel = np.array([math.sin(done), 0.0, -math.cos(done)]) + self.rng.normal(0, 0.01, 3)
         raw_accel = self.accel_scale * (self.mount.T @ accel) + self.accel_bias
         raw_gyro = self.gyro_gain * (self.gyro_mount.T @ rate) + self.gyro_bias
         return raw_gyro, raw_accel
 
 
 def run(fake):
-    return calibrate_imu.calibrate(fake.read_motion, fake.wait, say=lambda *_: None, sleep=lambda _: None)
+    return calibrate_imu.calibrate(fake.read_motion, fake.wait, say=lambda *_: None,
+                                   sleep=fake.sleep, clock=fake.clock)
 
 
 class FitAccelPosesTest(unittest.TestCase):
@@ -131,6 +138,12 @@ class CalibrateImuTest(unittest.TestCase):
         section, problems = run(HandHeldImu(np.eye(3), turn_deg=90.0, gyro_gain=0.66))
         self.assertFalse(section["verified"])
         self.assertTrue(any("gyro measured 59 deg for a 90 deg turn" in p for p in problems), problems)
+
+    def test_slow_reads_still_measure_the_turn(self):
+        # 15 ms per read is slower than 100 Hz. Integrating with a fixed 10 ms
+        # step read 0.66 of the turn, as on the Pi; the sample times fix it.
+        section, problems = run(HandHeldImu(np.eye(3), read_s=0.015))
+        self.assertEqual(problems, [])
 
     def test_a_small_turn_fails(self):
         section, problems = run(HandHeldImu(np.eye(3), turn_deg=30.0))

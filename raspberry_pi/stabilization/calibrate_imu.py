@@ -55,51 +55,85 @@ MAX_TURN_AXIS_ERROR_DEG = 25.0
 MAX_LEVEL_CHANGE_DEG = 0.5
 
 
-def collect(read_motion, seconds, sleep=time.sleep, rate_hz=RATE_HZ):
-    gyro, accel = [], []
-    for _ in range(int(seconds * rate_hz)):
+def paced(read_motion, sleep, clock, rate_hz=RATE_HZ):
+    """Yields (time, gyro, accel) about `rate_hz` times a second.
+
+    Reads are paced on the clock, not by a fixed sleep after each read: the
+    I2C reads themselves take a few milliseconds, which a fixed sleep would
+    add to every period. Each sample carries its own time for integration.
+    """
+    period = 1.0 / rate_hz
+    due = clock()
+    while True:
+        wait = due - clock()
+        if wait > 0:
+            sleep(wait)
         g, a = read_motion()
+        now = clock()
+        yield now, g, a
+        due += period
+        if now - due > 5 * period:  # fell far behind: do not try to catch up
+            due = now + period
+
+
+def collect(read_motion, seconds, sleep=time.sleep, clock=time.monotonic, rate_hz=RATE_HZ):
+    """(times, gyro, accel) for `seconds` of samples."""
+    times, gyro, accel = [], [], []
+    start = None
+    for t, g, a in paced(read_motion, sleep, clock, rate_hz):
+        start = t if start is None else start
+        if t - start >= seconds:
+            break
+        times.append(t)
         gyro.append(g)
         accel.append(a)
-        sleep(1.0 / rate_hz)
-    return np.array(gyro, dtype=float), np.array(accel, dtype=float)
+    return np.array(times), np.array(gyro, dtype=float), np.array(accel, dtype=float)
 
 
-def collect_steady(read_motion, seconds=STEADY_S, sleep=time.sleep, rate_hz=RATE_HZ,
+def collect_steady(read_motion, seconds=STEADY_S, sleep=time.sleep, clock=time.monotonic, rate_hz=RATE_HZ,
                    max_wait_s=MAX_WAIT_S, max_std=STEADY_GYRO_STD):
     """The first window of `seconds` whose gyro stays steady.
 
     Returns (gyro, accel, steady). If no window is steady within `max_wait_s`,
     returns the steadiest one with steady False.
     """
-    n = int(seconds * rate_hz)
-    gyro, accel = [], []
+    times, gyro, accel = [], [], []
     best, best_std = None, math.inf
-    for _ in range(int(max_wait_s * rate_hz)):
-        g, a = read_motion()
+    for t, g, a in paced(read_motion, sleep, clock, rate_hz):
+        times.append(t)
         gyro.append(g)
         accel.append(a)
-        sleep(1.0 / rate_hz)
-        if len(gyro) >= n and len(gyro) % 10 == 0:
-            window = slice(len(gyro) - n, len(gyro))
-            std = float(np.max(np.std(gyro[window], axis=0)))
-            if std < best_std:
-                best, best_std = window, std
-            if std < max_std:
-                break
+        if t - times[0] >= max_wait_s:
+            break
+        if t - times[0] < seconds or len(times) % 10:
+            continue
+        first = int(np.searchsorted(times, t - seconds))
+        window = slice(first, len(times))
+        std = float(np.max(np.std(gyro[window], axis=0)))
+        if std < best_std:
+            best, best_std = window, std
+        if std < max_std:
+            break
     if best is None:
         best = slice(0, len(gyro))
     return np.array(gyro[best], dtype=float), np.array(accel[best], dtype=float), best_std < max_std
 
 
-def turn_check(gyro, bias, R, rate_hz=RATE_HZ):
-    """Integrated turn in vehicle axes. A nose-up turn reads about +90 deg about +Y."""
-    angle = (R @ (gyro - bias).T).sum(axis=1) / rate_hz
+def turn_check(times, gyro, bias, R):
+    """Integrated turn in vehicle axes, using each sample's own time step.
+
+    A nose-up turn reads about +90 deg about +Y. Returns (angle, size in
+    degrees, degrees away from the pitch axis, sample rate in Hz).
+    """
+    times = np.asarray(times, dtype=float)
+    dt = np.diff(times, prepend=times[0] - np.median(np.diff(times)))
+    angle = (R @ (gyro - bias).T) @ dt
     size = math.degrees(np.linalg.norm(angle))
+    rate = (len(times) - 1) / (times[-1] - times[0])
     if size < 1e-6:
-        return angle, size, 180.0
+        return angle, size, 180.0, rate
     off_axis = math.degrees(math.acos(max(-1.0, min(1.0, angle[1] / np.linalg.norm(angle)))))
-    return angle, size, off_axis
+    return angle, size, off_axis, rate
 
 
 def angle_deg(a, b):
@@ -107,12 +141,12 @@ def angle_deg(a, b):
     return math.degrees(math.acos(max(-1.0, min(1.0, cos))))
 
 
-def calibrate(read_motion, wait, say=print, sleep=time.sleep):
+def calibrate(read_motion, wait, say=print, sleep=time.sleep, clock=time.monotonic):
     """Runs the steps. Returns (imu section, list of problems)."""
     problems = []
 
     def steady(label, seconds=STEADY_S):
-        gyro, accel, ok = collect_steady(read_motion, seconds, sleep)
+        gyro, accel, ok = collect_steady(read_motion, seconds, sleep, clock)
         say(f"  {label}: captured" + ("" if ok else " (never steady; using the steadiest part)"))
         if not ok:
             problems.append(f"{label}: the vehicle was not held steady; repeat with a firmer hold")
@@ -157,13 +191,14 @@ def calibrate(read_motion, wait, say=print, sleep=time.sleep):
 
     wait("Step 4: hold the vehicle level. Press Enter, then within 1 s tip the nose up by about 90 deg "
          f"and hold it there until it says done ({TURN_S:.0f} s).")
-    gyro_turn, accel_turn = collect(read_motion, TURN_S, sleep)
+    times, gyro_turn, accel_turn = collect(read_motion, TURN_S, sleep, clock)
     say("  done")
-    _, size, off_axis = turn_check(gyro_turn, bias, R)
+    _, size, off_axis, rate = turn_check(times, gyro_turn, bias, R)
     # The accelerometer's start and end holds give the angle actually turned,
     # so the turn need not be exactly 90 degrees, and the gyro's scale is checked.
     actual = angle_deg(corrected(accel_turn[:30]), corrected(accel_turn[-100:]))
-    say(f"  gyro {size:.0f} deg, accelerometer {actual:.0f} deg, {off_axis:.0f} deg away from the pitch axis")
+    say(f"  gyro {size:.0f} deg, accelerometer {actual:.0f} deg, {off_axis:.0f} deg away from the pitch axis, "
+        f"sampled at {rate:.0f} Hz")
     if actual < MIN_TURN_DEG:
         problems.append(f"step 4 turned {actual:.0f} deg; start level, tip the nose up about 90 deg "
                         "within 1 s and hold it until the step says done")
