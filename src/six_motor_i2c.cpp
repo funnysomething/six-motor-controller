@@ -12,13 +12,14 @@ constexpr size_t MOTOR_COUNT = sizeof(PWM_PINS);
 constexpr uint8_t I2C_ADDRESS = 0x32, I2C_SDA = 23, I2C_SCL = 22;
 constexpr uint32_t WATCHDOG_MS = 1000;
 constexpr size_t COMMAND_SIZE = 13, STATUS_SIZE = 32;
-constexpr uint8_t ULTRASONIC_TX = 1, ULTRASONIC_RX = 3; // TX0, RX0.
-constexpr uint8_t ULTRASONIC_2_TX = 19, ULTRASONIC_2_RX = 21;
-constexpr uint8_t ULTRASONIC_3_TX = 26, ULTRASONIC_3_RX = 25;
+// ESP32 directions: sensor TX connects to RX; sensor RX connects to TX.
+constexpr uint8_t ULTRASONIC_RX = 26, ULTRASONIC_TX = 25;
+constexpr uint8_t ULTRASONIC_2_RX = 3, ULTRASONIC_2_TX = 1; // RXD0, TXD0.
+constexpr uint8_t ULTRASONIC_3_RX = 19, ULTRASONIC_3_TX = 21;
 constexpr size_t SENSOR_COUNT = 3;
 // Rotate pings to reduce interference: each sensor is requested every 300 ms.
 constexpr uint32_t ULTRASONIC_SLOT_MS = 100;
-HardwareSerial *const sensorPorts[] = {&Serial, &Serial2, &Serial1};
+HardwareSerial *const sensorPorts[] = {&Serial2, &Serial, &Serial1};
 UnderwaterUartSensor sensors[SENSOR_COUNT];
 constexpr uint8_t VERSION = 1, COMMAND_MAGIC = 0xA5, STATUS_MAGIC = 0x5A;
 constexpr uint8_t NEEDS_STOP = 1, TIMED_OUT = 2;
@@ -136,10 +137,10 @@ void requestStatus() {
 } // namespace
 
 void setup() {
-  // UART0 belongs exclusively to the underwater sensor, with no debug logs.
-  Serial.begin(115200, SERIAL_8N1, ULTRASONIC_RX, ULTRASONIC_TX);
-  // Explicit mapping avoids Serial2's default GPIO16/17 motor PWM pins.
-  Serial2.begin(115200, SERIAL_8N1, ULTRASONIC_2_RX, ULTRASONIC_2_TX);
+  // UART0 belongs exclusively to sensor 2, with no debug logs.
+  Serial.begin(115200, SERIAL_8N1, ULTRASONIC_2_RX, ULTRASONIC_2_TX);
+  // Sensor 1: explicit mapping avoids UART2's GPIO16/17 motor PWM pins.
+  Serial2.begin(115200, SERIAL_8N1, ULTRASONIC_RX, ULTRASONIC_TX);
   // Remap UART1 away from the classic ESP32's flash-connected default pins.
   Serial1.begin(115200, SERIAL_8N1, ULTRASONIC_3_RX, ULTRASONIC_3_TX);
   for (size_t motor = 0; motor < MOTOR_COUNT; ++motor) {

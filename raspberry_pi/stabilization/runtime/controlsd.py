@@ -53,7 +53,9 @@ class Runtime:
         self.pressure_baseline = None
         self.pressure = None
         self.next_pressure = 0.0
-        self.last_valid_sonar = [None] * 3  # (measured_at, range_m)
+        self.last_valid_sonar = [None] * 3  # (measured_at, range_m), front, left, down
+        # ESP32 sensor index (0-2) to role: 0 front, 1 left, 2 down.
+        self.sonar_role = {number - 1: role for role, number in enumerate(params["sonar"]["esp32_sensor"])}
         self.overruns_in_row = 0
         self.overruns_total = 0
         self.last_sent = [0] * 6
@@ -87,7 +89,8 @@ class Runtime:
         return [self.last_sent[m - 1] for m in self.params["motor"]["pi_motor"]]
 
     def _sonar(self, now, samples):
-        for sensor, range_m, age in samples or ():
+        for esp32_sensor, range_m, age in samples or ():
+            sensor = self.sonar_role[esp32_sensor]
             self.stab.sonar(sensor, range_m, age)
             if range_m is not None:
                 self.last_valid_sonar[sensor] = (now - age, range_m)
@@ -150,6 +153,7 @@ class Runtime:
             disturbance=[round(v, 4) for v in stab.position.disturbance],
             thrusters_pct=[round(v, 1) for v in thruster_percents], pi_sent_pct=list(sent),
             sonar_age_s=[None if math.isinf(a) else round(a, 2) for a in health.sonar_age_s],
+            sonar_m=[None if r is None else round(r, 3) for r in health.sonar_range_m],  # front, left, down
             imu_age_ms=None if math.isinf(health.imu_age_s) else round(health.imu_age_s * 1000, 1),
             imu_errors=self.imu_errors, link_misses=self.output.link.misses_in_row,
             firmware_status=self.output.link.version, overruns=self.overruns_total,
@@ -157,7 +161,7 @@ class Runtime:
         with self.lock:
             self.snapshot = snapshot
         if self.log is not None:
-            record = dict(snapshot, sonar_new=[[s, r, round(a, 3)] for s, r, a in samples or ()])
+            record = dict(snapshot, sonar_new=[[self.sonar_role[s], r, round(a, 3)] for s, r, a in samples or ()])
             self.log.write(json.dumps(record) + "\n")
         if mission.mode != self.last_mode:
             print(f"[{now:8.2f}] {mission.mode}" + (f": {mission.reason}" if mission.reason else ""), flush=True)

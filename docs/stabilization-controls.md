@@ -471,10 +471,11 @@ Stop any other program that uses the I2C bus or the DIR pins first, such as `mot
 
 1. Flash the ESP32: `pio run -e six-motor-i2c -t upload`.
 2. Motor map, propellers in water or clear of hands: `python3 -m raspberry_pi.stabilization.identify_motors --output motors.json`, then `--verify motors.json`.
-3. IMU, on land with the IMU mounted: `python3 -m raspberry_pi.stabilization.calibrate_imu --params motors.json --output imu.json`. It needs six braced poses of the whole vehicle.
-4. Bench timing with thrusters off: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode dive --dive-output x.json --dry-run --log dry.jsonl`. Arm it, let it run a minute, and check that `overruns` stays 0 in `status`.
-5. Calibration dive in the tank: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode dive --dive-output vehicle.json --log dive.jsonl`. Float the vehicle 1 m from the front wall and 0.45 m from the left wall. From a laptop on the same Wi-Fi, `nc <pi-address> 5005`, then type `arm`. The program prints the report and writes `vehicle.json`. Fix the ballast if the report says so and repeat this step.
-6. Hold: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params vehicle.json --hold-height 0.40 --hold-seconds 60 --log hold.jsonl`, then `arm`.
+3. Sonar map. `sonar.esp32_sensor` in the parameters file names the ESP32 sensor, **Ultrasonic 1** to **3** in the motor GUI, for the front, left and down sonar, in that order. The default is `[1, 2, 3]`. With the vehicle in water, run `motor_control.py --gui`, block each sonar in turn by hand, and note which reading changes. Edit the list in `motors.json` if it differs. Then, during step 6, `status` reports `sonar_m` as front, left and down; check that the values match the tank.
+4. IMU, on land with the IMU mounted: `python3 -m raspberry_pi.stabilization.calibrate_imu --params motors.json --output imu.json`. It needs six braced poses of the whole vehicle.
+5. Bench timing with thrusters off: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode dive --dive-output x.json --dry-run --log dry.jsonl`. Arm it, let it run a minute, and check that `overruns` stays 0 in `status`.
+6. Calibration dive in the tank: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode dive --dive-output vehicle.json --log dive.jsonl`. Float the vehicle 1 m from the front wall and 0.45 m from the left wall. From a laptop on the same Wi-Fi, `nc <pi-address> 5005`, then type `arm`. The program prints the report and writes `vehicle.json`. Fix the ballast if the report says so and repeat this step.
+7. Hold: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params vehicle.json --hold-height 0.40 --hold-seconds 60 --log hold.jsonl`, then `arm`.
 
 After `arm`, the vehicle waits 5 s, measures gyro bias for 10 s while floating, levels itself, descends at 10 cm/s once the down sonar sees the floor, and holds. `abort` and `stop` work at any time while the link is up and need no token. `--token` makes `arm` require one. Any fault stops the thrusters and the vehicle floats up. `--realtime` needs root and gives the loop real-time priority, which helps when vision runs on the same Pi.
 
@@ -510,7 +511,7 @@ With the simulator's estimated parameters:
 
 ### 8.4 Not built or not tested yet
 
-1. Nothing has run on the real vehicle. The first real runs are steps 4 and 5 of section 8.1.
-2. The dive's verification run with the new gains. Step 6 is that check for now.
+1. Nothing has run on the real vehicle. The first real runs are steps 5 and 6 of section 8.1.
+2. The dive's verification run with the new gains. Step 7 is that check for now.
 3. Compass calibration. The compass stays untrusted, so yaw drifts slowly with the gyro bias left after the surface measurement.
 4. Battery voltage compensation. Thrust falls as the battery drains, and the integrators absorb it.

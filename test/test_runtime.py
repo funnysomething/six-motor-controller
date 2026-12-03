@@ -231,7 +231,9 @@ class PlantLink:
         self.plant.set_percents(thruster)
         now = self.clock()
         while now >= self.next_sonar:
-            self.pending.append((self.next_sonar, self.sensor, self.plant.sonar(self.sensor)))
+            # Report under the ESP32 sensor number the sonar is wired to.
+            esp32 = self.params["sonar"]["esp32_sensor"][self.sensor] - 1
+            self.pending.append((self.next_sonar, esp32, self.plant.sonar(self.sensor)))
             self.sensor = (self.sensor + 1) % 3
             self.next_sonar += 0.1
         ready = [p for p in self.pending if now >= p[0] + 0.06]
@@ -262,7 +264,8 @@ class FullLoopTest(unittest.TestCase):
     def test_runtime_arms_descends_holds_and_finishes(self):
         # Scrambled wiring, recorded in the parameters the way identify_motors would.
         params = P.make_params({"motor": {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1],
-                                          "map_verified": True}})
+                                          "map_verified": True},
+                                "sonar": {"esp32_sensor": [2, 3, 1]}})
         plant = Plant(params, position=(-1.0, 0.45, -0.88))
         clock = PlantClock(plant)
         pins = [Pin() for _ in range(6)]
@@ -300,7 +303,7 @@ class DiveThroughRuntimeTest(unittest.TestCase):
                                "hydro": {"net_buoyancy_N": 0.6, "r_cb_m": [0.004, -0.003, -0.020],
                                          "m_eff": [4.5, 5.5, 6.0], "i_eff": [0.029, 0.070, 0.10]},
                                "sonar": {"valid_beam_deg": 10.0}})
-        params = P.make_params({"motor": wiring})
+        params = P.make_params({"motor": wiring, "sonar": {"esp32_sensor": [3, 1, 2]}})
         plant = Plant(truth, position=(-1.0, 0.45, -0.88))
         clock = PlantClock(plant)
         pins = [Pin() for _ in range(6)]

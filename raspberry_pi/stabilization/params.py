@@ -48,6 +48,9 @@ DEFAULTS = {
         "axes": [[1, 0, 0], [0, -1, 0], [0, 0, 1]],
         "valid_beam_deg": 7.5,
         "heading_zero_rad": 0.0,
+        # ESP32 sensor number (Ultrasonic 1-3 in the motor GUI) for the front,
+        # left and down sonar. Depends on which UART each sensor is wired to.
+        "esp32_sensor": [1, 2, 3],
         "verified": False,
     },
     "thrusters": copy.deepcopy(DEFAULT_THRUSTERS),
@@ -146,6 +149,8 @@ def validate(params):
         values = params["hydro"][key]
         if len(values) != 3 or any(v < 0 for v in values):
             raise ValueError(f"hydro.{key} needs three non-negative values")
+    if sorted(params["sonar"]["esp32_sensor"]) != [1, 2, 3]:
+        raise ValueError("sonar.esp32_sensor must use each ESP32 sensor 1-3 exactly once")
     if params["hydro"]["mass_kg"] <= 0:
         raise ValueError("hydro.mass_kg must be positive")
 
