@@ -455,8 +455,8 @@ Code lives in `raspberry_pi/stabilization/`. It runs on the Pi 4 with numpy, smb
 | `supervisor.py` | run modes and abort rules for a hold-one-spot run |
 | `plant.py` | Python plant and a harness that runs at the real sensor rates |
 | `identify_motors.py` | guided check of which Pi motor drives which thruster, and its direction |
-| `calibrate_imu.py` | IMU bench stage: gyro bias, six poses, mounting rotation, gyro axis check |
-| `calibration/imu.py` | gyro, six-face accelerometer, body rotation, compass ellipsoid and thruster interference fits |
+| `calibrate_imu.py` | IMU stage, held by hand: gyro bias, six rough poses, three level holds, gyro axis check |
+| `calibration/imu.py` | gyro, accelerometer from poses at any angle, body rotation, compass ellipsoid and thruster interference fits |
 | `calibration/fit.py` | in-water fits and ballast advice |
 | `calibration/dive.py` | the calibration dive |
 | `runtime/hal.py` | fast IMU reads, ESP32 transaction with status v1 and v2, DIR and PWM output with its own reversal lock |
@@ -474,7 +474,7 @@ Every motor runs at 50% PWM at most. The controller plans within `motor.max_perc
 1. Flash the ESP32: `pio run -e six-motor-i2c -t upload`.
 2. Motor map, propellers in water or clear of hands: `python3 -m raspberry_pi.stabilization.identify_motors --output motors.json`, then `--verify motors.json`.
 3. Sonar map. `sonar.esp32_sensor` in the parameters file names the ESP32 sensor, **Ultrasonic 1** to **3** in the motor GUI, for the front, left and down sonar, in that order. The default is `[1, 2, 3]`. With the vehicle in water, run `motor_control.py --gui`, block each sonar in turn by hand, and note which reading changes. Edit the list in `motors.json` if it differs. Then, during step 6, `status` reports `sonar_m` as front, left and down; check that the values match the tank.
-4. IMU, on land with the IMU mounted: `python3 -m raspberry_pi.stabilization.calibrate_imu --params motors.json --output imu.json`. It needs six braced poses of the whole vehicle.
+4. IMU, on land with the IMU mounted: `python3 -m raspberry_pi.stabilization.calibrate_imu --params motors.json --output imu.json`. You can hold the vehicle by hand. Each capture waits until it has been steady for 2 s. The six poses, such as upside down and nose up, only need to be within about 10 degrees. The level pose is the exception. The controller holds whatever is captured as level, and the dive would read a tilt here as a buoyancy offset. So the tool takes level three times, averages them, and requires them to agree within 1.5 degrees. Check each level hold with a bubble level or a phone level app on a flat part of the frame.
 5. Bench timing with thrusters off: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode dive --dive-output x.json --dry-run --log dry.jsonl`. Arm it, let it run a minute, and check that `overruns` stays 0 in `status`.
 6. Calibration dive in the tank: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode dive --dive-output vehicle.json --log dive.jsonl`. Float the vehicle 1 m from the front wall and 0.45 m from the left wall. From a laptop on the same Wi-Fi, `nc <pi-address> 5005`, then type `arm`. The program prints the report and writes `vehicle.json`. Fix the ballast if the report says so and repeat this step.
 7. Hold: `python3 -m raspberry_pi.stabilization.runtime.controlsd --params vehicle.json --hold-height 0.40 --hold-seconds 60 --log hold.jsonl`, then `arm`.
@@ -512,6 +512,7 @@ With the simulator's estimated parameters:
 - Changing the hold point keeps the attitude integrator. Clearing it let the vehicle fall back to its resting tilt and lose the down echo.
 - The runtime tells the controller the thrust it actually sent. The output layer's own reversal lock sometimes holds a motor at zero, and the position model and the fits need to know.
 - With no bench rig, a verified dive also marks the `motor` section verified, because the fits are in the default curve's units.
+- The IMU stage works with the vehicle held by hand. The accelerometer fit uses an ellipsoid through the six pose means, so poses need not line up with gravity. Each capture is the first steady 2 s window, and level is the average of three holds.
 - All motors are capped at 50% PWM, from `motor.max_percent`. The dive report states how much of the cap the vertical thrusters need to hold level, and the ballast target tightens under the cap.
 
 ### 8.4 Not built or not tested yet

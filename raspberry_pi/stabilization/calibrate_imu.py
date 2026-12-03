@@ -1,17 +1,20 @@
-"""IMU bench calibration: gyro bias, six-face accelerometer, mounting rotation.
+"""IMU bench calibration: gyro bias, accelerometer bias and scale, mounting rotation.
 
 Run this on land with the IMU mounted in the vehicle, once, and again after
-the IMU is moved. It writes the `imu` section and marks it verified when every
-check passes:
+the IMU is moved. The vehicle can be held by hand: each capture waits until
+it has been steady for 2 s. It writes the `imu` section and marks it verified
+when every check passes:
 
     python -m raspberry_pi.stabilization.calibrate_imu --params motors.json --output imu.json
 
 Steps, each started with Enter:
-  1. Still for 10 s: gyro bias.
-  2. Six still poses of the whole vehicle, 3 s each: accelerometer bias and scale.
-     The first is level and the third is nose straight up, which also gives
-     the rotation from sensor axes to vehicle axes.
-  3. A pitch-up turn of about 90 degrees: checks that the gyro's axes match
+  1. Still: gyro bias. The vehicle measures it again at the surface before every run.
+  2. Six poses, roughly along each direction: accelerometer bias and scale.
+     The fit does not need the poses to be exact.
+  3. Level, three times: the vehicle's level. This one matters: the controller
+     holds whatever is captured here as level. Check it with a bubble level or
+     a phone level app on a flat part of the frame.
+  4. A pitch-up turn of about 90 degrees: checks that the gyro's axes match
      the accelerometer's.
 
 The compass is not calibrated here. The controller does not trust it
@@ -37,11 +40,14 @@ POSES = (
     "lying on its port (left) side",
 )
 RATE_HZ = 100
-GYRO_STILL_S = 10.0
-POSE_S = 3.0
+STEADY_S = 2.0  # each capture is the first window this long that is steady
+GYRO_STEADY_S = 5.0
+MAX_WAIT_S = 20.0
+STEADY_GYRO_STD = 0.035  # rad/s, 2 deg/s: a firm hand-hold passes, a moving vehicle does not
+LEVEL_HOLDS = 3
+MAX_LEVEL_SPREAD_DEG = 1.5
+MAX_POSE_ERROR = 0.03  # g
 TURN_S = 6.0
-MAX_GYRO_NOISE = 0.02  # rad/s; more means the vehicle moved
-MAX_FACE_ERROR = 0.05  # g
 MAX_TURN_AXIS_ERROR_DEG = 25.0
 
 
@@ -55,6 +61,33 @@ def collect(read_motion, seconds, sleep=time.sleep, rate_hz=RATE_HZ):
     return np.array(gyro, dtype=float), np.array(accel, dtype=float)
 
 
+def collect_steady(read_motion, seconds=STEADY_S, sleep=time.sleep, rate_hz=RATE_HZ,
+                   max_wait_s=MAX_WAIT_S, max_std=STEADY_GYRO_STD):
+    """The first window of `seconds` whose gyro stays steady.
+
+    Returns (gyro, accel, steady). If no window is steady within `max_wait_s`,
+    returns the steadiest one with steady False.
+    """
+    n = int(seconds * rate_hz)
+    gyro, accel = [], []
+    best, best_std = None, math.inf
+    for _ in range(int(max_wait_s * rate_hz)):
+        g, a = read_motion()
+        gyro.append(g)
+        accel.append(a)
+        sleep(1.0 / rate_hz)
+        if len(gyro) >= n and len(gyro) % 10 == 0:
+            window = slice(len(gyro) - n, len(gyro))
+            std = float(np.max(np.std(gyro[window], axis=0)))
+            if std < best_std:
+                best, best_std = window, std
+            if std < max_std:
+                break
+    if best is None:
+        best = slice(0, len(gyro))
+    return np.array(gyro[best], dtype=float), np.array(accel[best], dtype=float), best_std < max_std
+
+
 def turn_check(gyro, bias, R, rate_hz=RATE_HZ):
     """Integrated turn in vehicle axes. A nose-up turn reads about +90 deg about +Y."""
     angle = (R @ (gyro - bias).T).sum(axis=1) / rate_hz
@@ -65,38 +98,66 @@ def turn_check(gyro, bias, R, rate_hz=RATE_HZ):
     return angle, size, off_axis
 
 
+def angle_deg(a, b):
+    cos = float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+    return math.degrees(math.acos(max(-1.0, min(1.0, cos))))
+
+
 def calibrate(read_motion, wait, say=print, sleep=time.sleep):
     """Runs the steps. Returns (imu section, list of problems)."""
     problems = []
-    wait("Step 1: set the vehicle down and do not touch it. Press Enter to start 10 s of gyro samples.")
-    gyro, _ = collect(read_motion, GYRO_STILL_S, sleep)
+
+    def steady(label, seconds=STEADY_S):
+        gyro, accel, ok = collect_steady(read_motion, seconds, sleep)
+        say(f"  {label}: captured" + ("" if ok else " (never steady; using the steadiest part)"))
+        if not ok:
+            problems.append(f"{label}: the vehicle was not held steady; repeat with a firmer hold")
+        return gyro, accel
+
+    wait("Step 1: hold the vehicle still, or set it down. Press Enter, then keep still until it says captured.")
+    gyro, _ = steady("gyro", GYRO_STEADY_S)
     bias, noise = fit.fit_gyro_bias(gyro)
     say(f"  gyro bias {np.degrees(bias).round(2)} deg/s, noise {np.degrees(noise).round(3)} deg/s")
-    if np.any(noise > MAX_GYRO_NOISE):
-        problems.append("the gyro saw movement during step 1; keep the vehicle still")
 
-    faces = []
+    means = []
     for number, pose in enumerate(POSES, 1):
-        wait(f"Step 2.{number}: hold the vehicle {pose}, braced so it cannot move. Press Enter.")
-        faces.append(collect(read_motion, POSE_S, sleep)[1])
+        wait(f"Step 2.{number}: hold the vehicle {pose}. Within about 10 degrees is enough. "
+             "Press Enter, then hold still until it says captured.")
+        means.append(steady(f"pose {number}")[1].mean(axis=0))
     try:
-        accel_bias, accel_scale, face_error = fit.fit_accel_six_face(faces)
+        accel_bias, accel_scale, pose_error = fit.fit_accel_poses(means)
     except ValueError as error:
         return None, problems + [f"six poses: {error}"]
-    say(f"  accel bias {accel_bias.round(4)} g, scale {accel_scale.round(4)}, worst pose error {face_error:.3f} g")
-    if face_error > MAX_FACE_ERROR:
-        problems.append(f"pose error {face_error:.3f} g is over {MAX_FACE_ERROR} g; brace the vehicle and repeat")
-    level = (faces[0].mean(axis=0) - accel_bias) / accel_scale
-    nose_up = (faces[2].mean(axis=0) - accel_bias) / accel_scale
-    R = fit.fit_body_rotation(level, nose_up)
+    say(f"  accel bias {accel_bias.round(4)} g, scale {accel_scale.round(4)}, worst pose error {pose_error:.3f} g")
+    if pose_error > MAX_POSE_ERROR:
+        problems.append(f"pose error {pose_error:.3f} g is over {MAX_POSE_ERROR} g; repeat with steadier holds")
 
-    wait("Step 3: set the vehicle level. Press Enter, then within 2 s tip the nose up by about 90 deg "
+    def corrected(accel):
+        return (accel.mean(axis=0) - accel_bias) / accel_scale
+
+    levels = []
+    for hold in range(1, LEVEL_HOLDS + 1):
+        wait(f"Step 3.{hold}: hold the vehicle level, checked with a bubble level on a flat part of the "
+             "frame. Put it down or let go between holds. Press Enter, then hold still.")
+        levels.append(corrected(steady(f"level {hold}")[1]))
+    level = np.mean([v / np.linalg.norm(v) for v in levels], axis=0)
+    spread = max(angle_deg(v, level) for v in levels)
+    say(f"  the level holds agree within {spread:.1f} deg")
+    if spread > MAX_LEVEL_SPREAD_DEG:
+        problems.append(f"the level holds differ by up to {spread:.1f} deg; the controller holds this "
+                        f"as level, so repeat until they agree within {MAX_LEVEL_SPREAD_DEG} deg")
+    nose_up = (means[2] - accel_bias) / accel_scale
+    R = fit.fit_body_rotation(level, nose_up)
+    if angle_deg(nose_up, level) < 60:
+        problems.append("the nose-up pose is not near vertical; repeat step 2.3")
+
+    wait("Step 4: hold the vehicle level. Press Enter, then within 2 s tip the nose up by about 90 deg "
          "and hold it there.")
     gyro_turn, _ = collect(read_motion, TURN_S, sleep)
     _, size, off_axis = turn_check(gyro_turn, bias, R)
     say(f"  turn {size:.0f} deg, {off_axis:.0f} deg away from the pitch axis")
     if not 60 <= size <= 120:
-        problems.append(f"step 3 turned {size:.0f} deg; turn the nose up about 90 deg")
+        problems.append(f"step 4 turned {size:.0f} deg; turn the nose up about 90 deg")
     elif off_axis > MAX_TURN_AXIS_ERROR_DEG:
         problems.append("the gyro's axes do not match the accelerometer's: set imu.gyro_rotation "
                         "from the board's axis markings")

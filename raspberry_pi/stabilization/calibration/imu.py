@@ -60,6 +60,34 @@ def fit_accel_six_face(faces):
     return bias, scale, float(np.abs(np.linalg.norm(corrected, axis=1) - 1).max())
 
 
+def fit_accel_poses(pose_means):
+    """Bias and scale from still poses at any orientations. Returns bias, scale, worst norm error.
+
+    Fits a x^2 + b y^2 + c z^2 + d x + e y + f z = 1, an ellipsoid along the
+    sensor axes, through the mean of each pose. Unlike the six-face fit, the
+    poses need not line up with gravity, so a vehicle held by hand works.
+    Each axis still has to point roughly up in one pose and down in another.
+    """
+    m = np.asarray(pose_means, dtype=float)
+    if len(m) < 6:
+        raise ValueError("Need at least six poses")
+    for axis in range(3):
+        if m[:, axis].max() < 0.5 or m[:, axis].min() > -0.5:
+            raise ValueError(f"Axis {axis}: no pose points it up and down")
+    x, y, z = m.T
+    D = np.column_stack([x * x, y * y, z * z, x, y, z])
+    a, b, c, d, e, f = np.linalg.lstsq(D, np.ones(len(m)), rcond=None)[0]
+    quad = np.array([a, b, c])
+    if np.any(quad <= 0):
+        raise ValueError("Poses do not describe an ellipsoid; spread them over all six directions")
+    lin = np.array([d, e, f])
+    bias = -lin / (2 * quad)
+    gain = 1 + np.sum(lin * lin / (4 * quad))
+    scale = np.sqrt(gain / quad)
+    corrected = (m - bias) / scale
+    return bias, scale, float(np.abs(np.linalg.norm(corrected, axis=1) - 1).max())
+
+
 def fit_body_rotation(level_accel, nose_up_accel):
     """Sensor-to-body rotation from two still poses: level, then nose pointing up.
 
