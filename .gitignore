@@ -16,3 +16,6 @@ raspberry_pi/.venv-pi4-cpu/
 .DS_Store
 .env
 .env.*
+.venv-imx/
+testudo_training/runs/*/best_imx_model/model_imx.onnx
+testudo_training/runs/*/best_imx_model/model_imx.pbtxt

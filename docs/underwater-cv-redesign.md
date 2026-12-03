@@ -657,6 +657,16 @@ which rule 5 leaves undecided until tank geometry (rule 3) is wired in. Rules an
 The replay scripts now count decoded frames: the clip header says 2,366 frames, the clip has 2,306, and the
 trial-block captions in the earlier replay video were off for frames near block edges. The comparison in 7.5 used the right count.
 
+### 7.7 IMX500 export
+
+The trial model is exported for the camera at a 640x480 input, so the whole 4:3 sensor reaches the network
+unstretched. The export ran on a Mac (Sony's converter is Java). Calibration used training frames only. It
+uses 5.8 of 8 MB on chip. On the 52 validation frames, the int8 network (simulated on the Mac) found
+37 of 39 statues against 38 for float. Hoop regions moved by at most one each, and the int8 and float masks
+overlap with a median IoU of 0.96 to 0.99. The Pi runner `raspberry_pi/imx500_seg.py` decodes the masks and runs the
+reflection rules and, optionally, the hoop solver. It logs timings per frame. The camera itself has not run the network
+yet, so Pi frame rate and CPU cost are still unmeasured. Steps: `testudo_training/IMX500.md`.
+
 ## 8. Settled facts and open questions
 
 Settled on December 1, 2026:

@@ -23,7 +23,7 @@ from scripts.vision.evaluate_seg import predictions  # noqa: E402
 from scripts.vision.hoop_init import start_pose  # noqa: E402
 from scripts.vision.hoop_labels import fill  # noqa: E402
 from scripts.vision.label_tool import Session, trial_split  # noqa: E402
-from scripts.vision.seg_replay import largest_hoop  # noqa: E402
+from raspberry_pi.underwater_vision.segmentation import largest_hoop  # noqa: E402
 
 
 def box_iou(a, b):

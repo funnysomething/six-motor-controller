@@ -1,0 +1,78 @@
+{
+  "frames": 52,
+  "split": "val",
+  "conf": 0.4,
+  "input": [
+    640,
+    480
+  ],
+  "masks_at_iou_50": {
+    "float": {
+      "testudo": {
+        "found": 38,
+        "missed": 1,
+        "false": 2,
+        "recall": 0.974,
+        "precision": 0.95
+      },
+      "hoop_inside": {
+        "found": 19,
+        "missed": 5,
+        "false": 7,
+        "recall": 0.792,
+        "precision": 0.731
+      },
+      "hoop_outside": {
+        "found": 10,
+        "missed": 11,
+        "false": 2,
+        "recall": 0.476,
+        "precision": 0.833
+      },
+      "hoop_opening": {
+        "found": 17,
+        "missed": 6,
+        "false": 2,
+        "recall": 0.739,
+        "precision": 0.895
+      }
+    },
+    "int8": {
+      "testudo": {
+        "found": 37,
+        "missed": 2,
+        "false": 2,
+        "recall": 0.949,
+        "precision": 0.949
+      },
+      "hoop_inside": {
+        "found": 18,
+        "missed": 6,
+        "false": 1,
+        "recall": 0.75,
+        "precision": 0.947
+      },
+      "hoop_outside": {
+        "found": 9,
+        "missed": 12,
+        "false": 1,
+        "recall": 0.429,
+        "precision": 0.9
+      },
+      "hoop_opening": {
+        "found": 17,
+        "missed": 6,
+        "false": 2,
+        "recall": 0.739,
+        "precision": 0.895
+      }
+    }
+  },
+  "int8_vs_float_median_iou": {
+    "testudo": 0.992,
+    "hoop_inside": 0.963,
+    "hoop_outside": 0.97,
+    "hoop_opening": 0.986
+  },
+  "note": "Frames are 16:9 test clips letterboxed into the 4:3 input; on the Pi the full 4:3 frame fills it."
+}

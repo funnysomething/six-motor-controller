@@ -13,6 +13,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from raspberry_pi.underwater_vision.hoop import Camera, HoopModel, rims  # noqa: E402
 from raspberry_pi.underwater_vision.hoop_tracker import HoopTracker  # noqa: E402
+from raspberry_pi.underwater_vision.segmentation import largest_hoop  # noqa: E402
 from scripts.vision.evaluate_seg import predictions  # noqa: E402
 from scripts.vision.hoop_init import start_pose  # noqa: E402
 from scripts.vision.label_tool import trial_split  # noqa: E402
@@ -28,16 +29,6 @@ def count_frames(path):
         count += 1
     capture.release()
     return count
-
-
-def largest_hoop(found, shape):
-    regions = {c: [m for n, m, _ in found if n == c] for c in ('hoop_inside', 'hoop_outside', 'hoop_opening')}
-    if not regions['hoop_inside'] or not regions['hoop_opening']:
-        return None
-    inside = max(regions['hoop_inside'], key=lambda m: m.sum())
-    grown = cv2.dilate(inside.astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
-    near = lambda c: max((m for m in regions[c] if (m & grown).any()), key=lambda m: m.sum(), default=np.zeros(shape, bool))
-    return inside, near('hoop_outside'), near('hoop_opening')
 
 
 def main(argv=None):
