@@ -46,6 +46,10 @@ class RunPlan:
     level_hold_s: float = 1.0
     max_pressure_rise_hPa: float = 20.0
     max_overruns: int = 3
+    # Without sonar: hold roll, pitch and heading only, skip the sonar checks,
+    # and do not cancel buoyancy, so the vehicle floats unless pushed down.
+    use_sonar: bool = True
+    push_down_N: float = 0.0
 
 
 class Supervisor:
@@ -94,7 +98,7 @@ class Supervisor:
         roll, pitch, _ = self.stab.attitude.euler
         if max(abs(roll), abs(pitch)) > plan.max_tilt_rad:
             return f"tilt {math.degrees(max(abs(roll), abs(pitch))):.0f} deg"
-        if self.mode in (DESCEND, HOLD):
+        if self.mode in (DESCEND, HOLD) and plan.use_sonar:
             levelling = self.mode == DESCEND and (
                 self._levelled_at is None or now - self._levelled_at < plan.first_fix_timeout_s)
             if health.sonar_age_s[SONAR_DOWN] > plan.down_sonar_timeout_s and not levelling:
@@ -124,7 +128,11 @@ class Supervisor:
             self.stab.target = Target(yaw=self.stab.attitude.yaw)
             self._last_descend = None
             self._level_since = self._levelled_at = None
-            self._enter(DESCEND, now)
+            if plan.use_sonar:
+                self._enter(DESCEND, now)
+            else:
+                self.stab.cancel_buoyancy_force = False
+                self._enter(HOLD, now, "no sonar: holding attitude only")
         elif self.mode == DESCEND:
             self._descend(now)
             if elapsed > plan.descend_timeout_s:
@@ -149,6 +157,9 @@ class Supervisor:
         """Hold the spot for the planned time. Returns an extra test wrench or None."""
         if elapsed >= self.plan.hold_seconds:
             self._enter(DONE, now, "hold complete")
+        if not self.plan.use_sonar and self.plan.push_down_N:
+            # Body Z points down: a fixed push against the net buoyancy.
+            return np.array([0, 0, self.plan.push_down_N, 0, 0, 0])
         return None
 
     def override_outputs(self, now, percents):

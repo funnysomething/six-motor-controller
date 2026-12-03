@@ -204,10 +204,14 @@ class Runtime:
                 self.sleep(wait)
 
 
+MAX_PUSH_DOWN_N = 1.0
+
+
 def build_mission(params, args):
     stab = Stabilizer(params)
     plan = RunPlan(hold_height_m=args.hold_height, hold_seconds=args.hold_seconds,
-                   start_delay_s=args.start_delay)
+                   start_delay_s=args.start_delay, use_sonar=not args.no_sonar,
+                   push_down_N=args.push_down)
     if args.mode == "dive":
         plan.hold_seconds = math.inf
         return CalibrationDive(stab, plan)
@@ -229,6 +233,10 @@ def main(argv=None):
                         help="never drive thrusters: PWM stays zero, everything else runs (bench timing)")
     parser.add_argument("--allow-unverified", action="store_true",
                         help="accept unverified calibration; only together with --dry-run")
+    parser.add_argument("--no-sonar", action="store_true",
+                        help="hold mode without sonar: hold roll, pitch and heading only; the vehicle floats")
+    parser.add_argument("--push-down", type=float, default=0.0,
+                        help=f"with --no-sonar, a fixed downward push in newtons, at most {MAX_PUSH_DOWN_N}")
     parser.add_argument("--bus", type=int, default=1)
     parser.add_argument("--gpiochip", type=int)
     parser.add_argument("--pwm-map", help="ESP32 PWM channels for Pi motors 1-6, as in motor_control.py")
@@ -238,11 +246,18 @@ def main(argv=None):
         parser.error("--allow-unverified needs --dry-run: do not drive thrusters on estimates")
     if args.mode == "dive" and not args.dive_output:
         parser.error("--mode dive needs --dive-output")
+    if args.no_sonar and args.mode == "dive":
+        parser.error("--no-sonar works only with --mode hold: the dive needs the sonars")
+    if args.push_down and not args.no_sonar:
+        parser.error("--push-down needs --no-sonar")
+    if not 0 <= args.push_down <= MAX_PUSH_DOWN_N:
+        parser.error(f"--push-down must be between 0 and {MAX_PUSH_DOWN_N} N")
 
     params = P.load(args.params)
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
-    sections = ("imu",) if args.mode == "dive" else ("imu", "sonar", "motor", "hydro")
+    # Without sonar, hold needs the same: buoyancy is not cancelled.
+    sections = ("imu",) if args.mode == "dive" or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:

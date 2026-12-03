@@ -65,6 +65,8 @@ class Stabilizer:
         self.gains = derive_gains(params)
         self.healthy = np.ones(6, bool)
         self.target = Target()
+        # False leaves net buoyancy uncancelled; only torques are fed forward.
+        self.cancel_buoyancy_force = True
         self.integral = np.zeros(3)
         self.gyro = np.zeros(3)
         self.applied_forces = np.zeros(6)
@@ -171,6 +173,8 @@ class Stabilizer:
             info.position_error = error_w
 
         ff = -restoring_wrench(self.params, q)
+        if not self.cancel_buoyancy_force:
+            ff[:3] = 0.0
         levels = [
             ff + np.array([0, 0, 0, torque[0], torque[1], 0]),
             np.array([0, 0, force_body[2], 0, 0, 0]),
