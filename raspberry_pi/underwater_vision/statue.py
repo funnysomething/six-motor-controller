@@ -78,3 +78,31 @@ def detect_statues(image, config=StatueConfig()):
         blobs.append(Blob((x * sx, y * sy, (x + bw) * sx, (y + bh) * sy), area * sx * sy,
                           float(hsv[y:y + bh, x:x + bw, 1][part].mean()), clipped))
     return sorted(blobs, key=lambda blob: -blob.area)
+
+
+def blobs_from_masks(masks, image, border_px=3):
+    """Blobs from segmentation masks (bool, image-sized), largest first.
+
+    Saturation is the median over the mask, so shaded faces the model includes do not
+    swamp it. The same pair rules and tracker then apply as for colour blobs.
+    """
+    if not isinstance(image, np.ndarray) or image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3:
+        raise ValueError('Expected a uint8 BGR image')
+    height, width = image.shape[:2]
+    saturation = None
+    blobs = []
+    for mask in masks:
+        if mask.shape != (height, width):
+            raise ValueError('Mask and image sizes differ')
+        ys, xs = np.nonzero(mask)
+        if not len(xs):
+            continue
+        if saturation is None:
+            saturation = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[..., 1]
+        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        clipped = frozenset(side for side, touch in (
+            ('left', x0 <= border_px), ('top', y0 <= border_px),
+            ('right', x1 >= width - border_px), ('bottom', y1 >= height - border_px)) if touch)
+        blobs.append(Blob((float(x0), float(y0), float(x1), float(y1)), float(len(xs)),
+                          float(np.median(saturation[ys, xs])), clipped))
+    return sorted(blobs, key=lambda blob: -blob.area)

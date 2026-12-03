@@ -617,7 +617,7 @@ cylinder solver, each frame on its own (no tracking history for the hoop).
 | Frames with no statue: any box at all (validation / all) | 8 of 23 / 22 of 79 | 4 / 15 | 0 / 0 |
 
 The segmentation model detects statues, real and reflected, without deciding which is real: 42 of 43 in validation,
-3 false. Wiring it into the reflection rules is not done yet.
+3 false. Section 7.6 wires it into the reflection rules.
 
 | Hoop | Old ellipse tracker | New model + solver |
 | --- | ---: | ---: |
@@ -632,6 +632,30 @@ Median time per frame on a Mac: old YOLO26n 14.5 ms, segmentation 18.3 ms, red t
 The old detector follows the real statue more often but follows something else in about one frame in seven. The new
 red tracker never did, at the cost of withholding more often, which is the rule in 1.2. Lateral hoop errors against the labels
 (median 17 mm in validation) mostly reflect uncalibrated range and clicked labels, not measured truth. All of this is one recording.
+
+### 7.6 Segmentation statues through the reflection rules
+
+The trial model's statue masks now feed the same pair rule, saturation check and tracker as the red blobs
+(`blobs_from_masks`, with median saturation over the mask so shaded faces do not swamp it). Labels are used only
+for scoring. Replay: [statue_seg_replay.py](../scripts/vision/statue_seg_replay.py), video
+`camera_results/underwater_seg_trial/underwater_test1_statue_reflections.mp4`.
+
+| Statue | Old YOLO26n 0.25 | Red tracker | Model + rules |
+| --- | ---: | ---: | ---: |
+| Validation: follows the real statue | 19 of 25 | 11 | **12** |
+| Validation: follows something else | 8 of 55 | 0 | **0** |
+| All: follows the real statue | 81 of 112 | 61 | **73** |
+| All: follows something else | 24 of 198 | 0 | 2, both unlabelled real statue (below) |
+| Whole clip: frames with a target | not comparable | 638 of 2,306 | **772** |
+
+No labelled statue was ever given the wrong side: real statues were called real (73) or undecided (39), never
+reflection; reflections were called reflection (55), undecided (10) or missed (1), never real. Frames 1016 and 1020
+count as "something else" only because the real statue, labelled at 1007 and followed as the same track since frame 1000,
+has no label there. Validation gains are small (one frame) because most validation misses are lone statues,
+which rule 5 leaves undecided until tank geometry (rule 3) is wired in. Rules and tracker add 2.4 ms a frame on a Mac.
+
+The replay scripts now count decoded frames: the clip header says 2,366 frames, the clip has 2,306, and the
+trial-block captions in the earlier replay video were off for frames near block edges. The comparison in 7.5 used the right count.
 
 ## 8. Settled facts and open questions
 

@@ -1,0 +1,2425 @@
+{
+ "clip": {
+  "frames": 2306,
+  "target": 772,
+  "statue_seen": 1435
+ },
+ "rules_ms_median": 2.38,
+ "rows": [
+  {
+   "frame": 2,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    },
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 22,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    },
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 30,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    },
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 44,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 56,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 71,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 82,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 95,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 105,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 114,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 124,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 139,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 146,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 159,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 168,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 185,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 203,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 204,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 224,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 231,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 249,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 261,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 266,
+   "block": "train",
+   "real": 1,
+   "refl": 3,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    },
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    },
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 278,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 295,
+   "block": "train",
+   "real": 1,
+   "refl": 2,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    },
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 300,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 313,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 330,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 337,
+   "block": "train",
+   "real": 1,
+   "refl": 2,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    },
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 359,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 370,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 376,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 386,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 406,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 412,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 430,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 439,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 447,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 464,
+   "block": null,
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 474,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 491,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 496,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 512,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 517,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 532,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 551,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 563,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 575,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 587,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 592,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 603,
+   "block": "val",
+   "real": 0,
+   "refl": 1,
+   "seg_tracker": "correct_none",
+   "statues": [
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 615,
+   "block": "val",
+   "real": 0,
+   "refl": 1,
+   "seg_tracker": "correct_none",
+   "statues": [
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 634,
+   "block": "val",
+   "real": 0,
+   "refl": 1,
+   "seg_tracker": "correct_none",
+   "statues": [
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 643,
+   "block": "val",
+   "real": 0,
+   "refl": 1,
+   "seg_tracker": "correct_none",
+   "statues": [
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 655,
+   "block": "val",
+   "real": 0,
+   "refl": 1,
+   "seg_tracker": "correct_none",
+   "statues": [
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 665,
+   "block": "val",
+   "real": 0,
+   "refl": 1,
+   "seg_tracker": "correct_none",
+   "statues": [
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 681,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 688,
+   "block": null,
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 701,
+   "block": null,
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 714,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 727,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 734,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 755,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 767,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 771,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 787,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 792,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 804,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 827,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 836,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 843,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 853,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 868,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 878,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 898,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 902,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 913,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 933,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 943,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 958,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 961,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 980,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 984,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 1007,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 1016,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "other",
+   "statues": []
+  },
+  {
+   "frame": 1020,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "other",
+   "statues": []
+  },
+  {
+   "frame": 1038,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1045,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1067,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1074,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1083,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1098,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1113,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1116,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1128,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1151,
+   "block": null,
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1160,
+   "block": null,
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1164,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1186,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1189,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1222,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1225,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1247,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1259,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1260,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1273,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1286,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 1301,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1310,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1318,
+   "block": "val",
+   "real": 0,
+   "refl": 1,
+   "seg_tracker": "correct_none",
+   "statues": [
+    {
+     "truth": "reflection",
+     "label": "missed"
+    }
+   ]
+  },
+  {
+   "frame": 1337,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1345,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1359,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 1370,
+   "block": "val",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 1373,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 1387,
+   "block": null,
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 1397,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 1412,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 1415,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 1426,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 1437,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1452,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1465,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 1470,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 1490,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1499,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1510,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1516,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1531,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1536,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1556,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1559,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1570,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1583,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1591,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1608,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1619,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1634,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1635,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1652,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1661,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1669,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1682,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1700,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1711,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1721,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1723,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1742,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1747,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1764,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1770,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1778,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1797,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1800,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1819,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1830,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1834,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1848,
+   "block": null,
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1863,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1876,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1878,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1888,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1904,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1919,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1923,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1940,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1947,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1962,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1967,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1984,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 1993,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2003,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2019,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2024,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2036,
+   "block": "val",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2044,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2061,
+   "block": "val",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2069,
+   "block": null,
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2085,
+   "block": null,
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 2086,
+   "block": "train",
+   "real": 1,
+   "refl": 1,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    },
+    {
+     "truth": "reflection",
+     "label": "reflection"
+    }
+   ]
+  },
+  {
+   "frame": 2107,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 2118,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 2119,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "real",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "real"
+    }
+   ]
+  },
+  {
+   "frame": 2135,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2151,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2155,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2169,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2176,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2195,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2206,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2214,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2223,
+   "block": "train",
+   "real": 0,
+   "refl": 0,
+   "seg_tracker": "correct_none",
+   "statues": []
+  },
+  {
+   "frame": 2229,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2247,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2259,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2262,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2289,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  },
+  {
+   "frame": 2297,
+   "block": "train",
+   "real": 1,
+   "refl": 0,
+   "seg_tracker": "withheld",
+   "statues": [
+    {
+     "truth": "real",
+     "label": "undecided"
+    }
+   ]
+  }
+ ]
+}

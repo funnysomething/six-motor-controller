@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from raspberry_pi.underwater_vision import (Blob, StatueTracker, TankModel, TrackerConfig, VehiclePose,
-                                            classify_pairs, detect_statues)
+                                            blobs_from_masks, classify_pairs, detect_statues)
 from raspberry_pi.underwater_vision.reflections import (REAL, REFLECTION, UNDECIDED, locate, range_from_height)
 from raspberry_pi.underwater_vision.state import health, vision_state
 from scripts.vision.statue_replay import evaluate, replay
@@ -47,6 +47,37 @@ class DetectionTests(unittest.TestCase):
         for bad in (None, np.zeros((10, 10), np.uint8), np.zeros((10, 10, 3), float)):
             with self.assertRaises(ValueError):
                 detect_statues(bad)
+
+
+class MaskBlobTests(unittest.TestCase):
+    def test_mask_gives_box_area_saturation_and_clipping(self):
+        image = scene((500, 400, 200, 180))
+        inner = np.zeros(image.shape[:2], bool)
+        inner[400:581, 500:701] = True
+        edge = np.zeros(image.shape[:2], bool)
+        edge[0:100, 1200:1280] = True
+        found = blobs_from_masks([edge, inner, np.zeros_like(inner)], image)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(found[0].box, (500., 400., 701., 581.))
+        self.assertEqual(found[0].area, 201 * 181)
+        self.assertGreater(found[0].saturation, 150)
+        self.assertFalse(found[0].clipped)
+        self.assertEqual(found[1].clipped, {'top', 'right'})
+
+    def test_mask_pair_goes_through_pair_rule(self):
+        image = scene((750, 300, 200, 200))
+        image[300:480, 300:480] = (60, 70, 200)  # duller, smaller image on the left
+        real, mirror = (np.zeros(image.shape[:2], bool) for _ in range(2))
+        real[300:501, 750:951] = True
+        mirror[300:480, 300:480] = True
+        found = blobs_from_masks([real, mirror], image)
+        self.assertEqual(classify_pairs(found), [REAL, REFLECTION])
+
+    def test_rejects_bad_inputs(self):
+        with self.assertRaises(ValueError):
+            blobs_from_masks([], np.zeros((10, 10), np.uint8))
+        with self.assertRaises(ValueError):
+            blobs_from_masks([np.ones((5, 5), bool)], np.zeros((10, 10, 3), np.uint8))
 
 
 class PairTests(unittest.TestCase):

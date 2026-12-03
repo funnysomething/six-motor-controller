@@ -21,6 +21,15 @@ COLORS = dict(testudo=(0, 140, 255), hoop_inside=(60, 220, 60), hoop_outside=(22
 RIM = dict(confirmed=(0, 255, 0), candidate=(0, 220, 255))
 
 
+def count_frames(path):
+    """Decoded frame count. The container header can disagree (2366 vs 2306 for underwater_test1)."""
+    capture, count = cv2.VideoCapture(str(path)), 0
+    while capture.grab():
+        count += 1
+    capture.release()
+    return count
+
+
 def largest_hoop(found, shape):
     regions = {c: [m for n, m, _ in found if n == c] for c in ('hoop_inside', 'hoop_outside', 'hoop_opening')}
     if not regions['hoop_inside'] or not regions['hoop_opening']:
@@ -47,7 +56,7 @@ def main(argv=None):
     model = YOLO(str(args.model))
     capture = cv2.VideoCapture(str(args.video))
     fps = capture.get(cv2.CAP_PROP_FPS) or 10.
-    total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    total = count_frames(args.video)
     size = (int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)))
     focal = args.focal * size[0] / 1280
     camera = Camera(focal, focal, size[0] / 2, size[1] / 2, size)
