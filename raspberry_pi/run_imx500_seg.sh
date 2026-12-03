@@ -51,13 +51,16 @@ if (( problems > 0 )); then
   exit 1
 fi
 say "Setup ok: $RPK"
-(( check_only )) && exit 0
+if (( check_only )); then exit 0; fi
 
 has_log=0
-for arg in "${args[@]+"${args[@]}"}"; do [[ "$arg" == "--log" ]] && has_log=1; done
-if (( ! has_log )); then
+for arg in "$@"; do
+  if [[ "$arg" == "--log" || "$arg" == --log=* ]]; then has_log=1; fi  # an if, not &&: set -e
+done
+if [[ "$has_log" == 0 ]]; then
   mkdir -p "$HOME/imx500-seg-logs"
   args+=(--log "$HOME/imx500-seg-logs/seg-$(date +%Y%m%dT%H%M%S).jsonl")
 fi
 cd "$ROOT"
-exec "$PYTHON" raspberry_pi/imx500_seg.py --model "$RPK" --labels "$MODEL_DIR/labels.txt" "${args[@]}"
+say "Starting the runner (Ctrl+C stops it)."
+exec "$PYTHON" raspberry_pi/imx500_seg.py --model "$RPK" --labels "$MODEL_DIR/labels.txt" ${args[@]+"${args[@]}"}
