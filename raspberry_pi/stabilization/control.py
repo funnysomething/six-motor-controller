@@ -67,6 +67,16 @@ class Stabilizer:
         self.target = Target()
         # False leaves net buoyancy uncancelled; only torques are fed forward.
         self.cancel_buoyancy_force = True
+        # False drops the buoyancy torque feedforward too, for when the hydro
+        # values are defaults; the attitude integral then trims the offset.
+        self.buoyancy_feedforward = True
+        control = params["control"]
+        # Tilt errors under the deadband give no torque and do not grow the
+        # integral, so a vehicle at rest near level leaves the thrusters off.
+        self.attitude_deadband = math.radians(control.get("attitude_deadband_deg", 2.0))
+        # Thrust under this many newtons is sent as zero: any nonzero force
+        # becomes at least the motor deadband in PWM, so noise would spin it.
+        self.min_thrust = control.get("min_thrust_N", 0.02)
         self.integral = np.zeros(3)
         self.gyro = np.zeros(3)
         self.applied_forces = np.zeros(6)
@@ -150,6 +160,7 @@ class Stabilizer:
             error = q_error_vector(q, q_ref)
             limit = self.params["control"]["max_tilt_rate_rad_s"] / self.params["control"]["attitude_bandwidth_rad_s"]
             error = np.clip(error, -limit, limit)
+            error = np.sign(error) * np.maximum(np.abs(error) - self.attitude_deadband, 0.0)
             rate = self.gyro - self.attitude.bias
             torque = -g.att_kp * error - g.att_kd * rate - g.att_ki * self.integral
             info.attitude_error = error
@@ -175,6 +186,8 @@ class Stabilizer:
         ff = -restoring_wrench(self.params, q)
         if not self.cancel_buoyancy_force:
             ff[:3] = 0.0
+        if not self.buoyancy_feedforward:
+            ff[:] = 0.0
         levels = [
             ff + np.array([0, 0, 0, torque[0], torque[1], 0]),
             np.array([0, 0, force_body[2], 0, 0, 0]),
@@ -200,6 +213,7 @@ class Stabilizer:
                 self.integral = np.clip(self.integral, -limit, limit)
             if not self.target.hold_yaw:
                 self.integral[2] = 0
+        forces = np.where(np.abs(forces) < self.min_thrust, 0.0, forces)
         percents = [m.to_percent(f) for m, f in zip(self.maps, forces)]
         percents = self.guard.update(now, percents)
         self.applied_forces = np.array([m.to_force(p) for m, p in zip(self.maps, percents)])

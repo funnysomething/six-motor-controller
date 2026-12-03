@@ -132,6 +132,8 @@ class Supervisor:
                 self._enter(DESCEND, now)
             else:
                 self.stab.cancel_buoyancy_force = False
+                # Without the calibration dive the buoyancy offset is a guess.
+                self.stab.buoyancy_feedforward = bool(self.stab.params["hydro"].get("verified"))
                 self._enter(HOLD, now, "no sonar: holding attitude only")
         elif self.mode == DESCEND:
             self._descend(now)
