@@ -176,14 +176,14 @@ def main(argv=None):
     parser.add_argument("--params", help="existing vehicle parameters to start from (default: estimates)")
     parser.add_argument("--output", help="new parameters file to write the motor map into")
     parser.add_argument("--verify", metavar="PARAMS", help="spin each thruster by label using this file's map")
-    parser.add_argument("--percent", type=int, default=30, help="spin speed, 10-60 (default 30)")
+    parser.add_argument("--percent", type=int, default=30, help="spin speed, 10-50 (default 30)")
     parser.add_argument("--seconds", type=float, default=2.0, help="spin time, 0.5-5 s (default 2)")
     parser.add_argument("--bus", type=int, default=1)
     parser.add_argument("--gpiochip", type=int)
     parser.add_argument("--pwm-map", help="ESP32 PWM channels for Pi motors 1-6, as in motor_control.py")
     args = parser.parse_args(argv)
-    if not 10 <= args.percent <= 60 or not 0.5 <= args.seconds <= 5:
-        parser.error("--percent must be 10-60 and --seconds 0.5-5")
+    if not 10 <= args.percent <= 50 or not 0.5 <= args.seconds <= 5:
+        parser.error("--percent must be 10-50 and --seconds 0.5-5")
     if not args.verify and not args.output:
         parser.error("give --output to identify, or --verify to check a saved map")
 

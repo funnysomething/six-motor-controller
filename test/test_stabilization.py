@@ -94,7 +94,14 @@ class ThrustMapTest(unittest.TestCase):
     def test_vertical_push_down_is_forward_spin(self):
         vertical = thrust_maps(P.make_params())[2]
         self.assertGreater(vertical.to_percent(-0.5), 0)
-        self.assertEqual(vertical.limits(), (-2.0, 1.6))
+        full = thrust_maps(P.make_params({"motor": {"max_percent": 100.0}}))[2]
+        self.assertEqual(full.limits(), (-2.0, 1.6))
+        # The default 50% PWM cap leaves about a fifth of full force: thrust grows
+        # with the square of PWM above the 8% deadband.
+        low, high = vertical.limits()
+        self.assertAlmostEqual(low, -0.417, places=3)
+        self.assertAlmostEqual(high, 0.333, places=3)
+        self.assertEqual(vertical.to_percent(-5.0), 50.0)
 
 
 class ReversalGuardTest(unittest.TestCase):
@@ -173,7 +180,7 @@ class ClosedLoopTest(unittest.TestCase):
         plant, stab, harness = holding()
         plant.external_force_w = np.array([0.5, 0.0, 0.0])
         error = np.abs(track(harness, 30, lambda: plant.p - stab.target.position))
-        self.assertLess(error[:, 0].max(), 0.10)
+        self.assertLess(error[:, 0].max(), 0.12)  # 0.83 N of surge at the 50% cap
         self.assertLess(error[150:, 0].max(), 0.03)  # recovered within 15 s
 
     def test_rejects_roll_and_yaw_torque(self):
@@ -184,9 +191,12 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertLess(angles[50:, 2].max(), 5.0)
 
     def test_stable_with_wrong_thrust_and_added_mass(self):
-        truth = P.make_params({"motor": {"water_scale": [0.7] * 6},
+        # Full PWM range: at the 50% cap, 30% weaker thrust cannot hold 0.7 N of
+        # buoyancy level. The model-error robustness is what this test checks.
+        truth = P.make_params({"motor": {"water_scale": [0.7] * 6, "max_percent": 100.0},
                                "hydro": {"m_eff": [5.0, 6.0, 6.5], "net_buoyancy_N": 0.7}})
-        plant, stab, harness = holding(plant_params=truth)
+        plant, stab, harness = holding(plant_params=truth,
+                                       params=P.make_params({"motor": {"max_percent": 100.0}}))
         plant.external_force_w = np.array([0.3, -0.3, 0.0])
         error = np.abs(track(harness, 30, lambda: plant.p - stab.target.position))
         self.assertLess(error.max(), 0.20)

@@ -4,6 +4,7 @@ The full-loop test runs the real Runtime against the plant through fake IMU,
 fake ESP32 and fake DIR pins, on a simulated clock, with scrambled wiring.
 """
 
+import contextlib
 import io
 import json
 import socket
@@ -178,6 +179,11 @@ class MotorOutputTest(unittest.TestCase):
         self.assertEqual(sent[0], 0)
         self.assertTrue(self.pins[0].value)
 
+    def test_every_command_is_clamped_to_the_limit(self):
+        _, sent = self.out.apply([90, -70, 50, -50, 20, 0])
+        self.assertEqual(sent, [50, -50, 50, -50, 20, 0])
+        self.assertEqual(self.link.frames[-1], [50, 50, 50, 50, 20, 0])
+
     def test_dry_run_sends_zero(self):
         self.out.enabled = False
         _, sent = self.out.apply([40, -40, 30, 0, 0, 10])
@@ -229,6 +235,7 @@ class PlantLink:
         signed = [m if pin.value else -m for m, pin in zip(magnitudes, self.pins)]
         thruster = [signed[p - 1] for p in self.params["motor"]["pi_motor"]]
         self.plant.set_percents(thruster)
+        self.peak = max(getattr(self, "peak", 0), max(abs(v) for v in thruster))
         now = self.clock()
         while now >= self.next_sonar:
             # Report under the ESP32 sensor number the sonar is wired to.
@@ -291,39 +298,55 @@ class FullLoopTest(unittest.TestCase):
         self.assertEqual(record["mode"], DONE)
 
 
+def run_dive(net_buoyancy_N, r_cb_m):
+    """The calibration dive through controlsd against a plant with these trim values."""
+    wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
+    truth = P.make_params({"motor": wiring,
+                           "hydro": {"net_buoyancy_N": net_buoyancy_N, "r_cb_m": r_cb_m,
+                                     "m_eff": [4.5, 5.5, 6.0], "i_eff": [0.029, 0.070, 0.10]},
+                           "sonar": {"valid_beam_deg": 10.0}})
+    params = P.make_params({"motor": wiring, "sonar": {"esp32_sensor": [3, 1, 2]}})
+    plant = Plant(truth, position=(-1.0, 0.45, -0.88))
+    clock = PlantClock(plant)
+    pins = [Pin() for _ in range(6)]
+    output = MotorOutput(PlantLink(plant, params, pins, clock), pins, clock=clock)
+    dive = CalibrationDive(Stabilizer(params))
+    runtime = Runtime(params, PlantImu(plant), output, dive, clock=clock, sleep=clock.sleep)
+    commands = iter([["arm"]])
+    with contextlib.redirect_stdout(io.StringIO()):
+        runtime.run(commands=lambda: next(commands, []), until=clock.now + 600)
+    return dive, runtime, output
+
+
 class DiveThroughRuntimeTest(unittest.TestCase):
     def test_calibration_dive_runs_and_recovers_the_plant(self):
-        """The plant hangs about 11 degrees nose up at the surface, past the sonar beam.
+        """The plant hangs tilted past the sonar beam at the surface.
 
         The dive must level the vehicle before it needs a down echo, hold trim
         through each phase, and still recover the plant's parameters.
         """
-        wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
-        truth = P.make_params({"motor": wiring,
-                               "hydro": {"net_buoyancy_N": 0.6, "r_cb_m": [0.004, -0.003, -0.020],
-                                         "m_eff": [4.5, 5.5, 6.0], "i_eff": [0.029, 0.070, 0.10]},
-                               "sonar": {"valid_beam_deg": 10.0}})
-        params = P.make_params({"motor": wiring, "sonar": {"esp32_sensor": [3, 1, 2]}})
-        plant = Plant(truth, position=(-1.0, 0.45, -0.88))
-        clock = PlantClock(plant)
-        pins = [Pin() for _ in range(6)]
-        output = MotorOutput(PlantLink(plant, params, pins, clock), pins, clock=clock)
-        dive = CalibrationDive(Stabilizer(params))
-        runtime = Runtime(params, PlantImu(plant), output, dive, clock=clock, sleep=clock.sleep)
-        commands = iter([["arm"]])
-        runtime.run(commands=lambda: next(commands, []), until=clock.now + 600)
+        dive, runtime, output = run_dive(0.4, [0.001, -0.00075, -0.020])
         self.assertEqual(dive.mode, DONE, dive.reason)
         self.assertEqual(runtime.overruns_total, 0)
+        self.assertEqual(output.link.peak, 50)  # used, never exceeded
         result = dive.result
         hydro = result["params"]["hydro"]
         for got, want in zip(hydro["m_eff"], [4.5, 5.5, 6.0]):
             self.assertAlmostEqual(got, want, delta=0.1 * want)
         self.assertAlmostEqual(hydro["i_eff"][2], 0.10, delta=0.015)
-        self.assertAlmostEqual(hydro["net_buoyancy_N"], 0.6, delta=0.05)
-        self.assertTrue(np.allclose(hydro["r_cb_m"], [0.004, -0.003, -0.020], atol=0.001))
+        self.assertAlmostEqual(hydro["net_buoyancy_N"], 0.4, delta=0.05)
+        self.assertTrue(np.allclose(hydro["r_cb_m"], [0.001, -0.00075, -0.020], atol=0.001))
         self.assertAlmostEqual(result["params"]["sonar"]["valid_beam_deg"], 10.0, delta=1.0)
         self.assertTrue(result["ballast_ok"])
-        self.assertTrue(result["params"]["hydro"]["verified"] and result["params"]["motor"]["verified"])
+        self.assertTrue(hydro["verified"] and result["params"]["motor"]["verified"])
+        self.assertTrue(any("of a 50% limit" in line for line in result["report"]), result["report"])
+
+    def test_untrimmed_vehicle_stops_and_names_the_motor_limit(self):
+        """At 50% PWM a 4 mm buoyancy offset uses up a vertical thruster just to stay level."""
+        dive, _, output = run_dive(0.6, [0.004, -0.003, -0.020])
+        self.assertEqual(dive.mode, "ABORT")
+        self.assertIn("50% motor limit", dive.reason)
+        self.assertEqual(list(output.link.plant.command), [0] * 6)
 
 
 if __name__ == "__main__":

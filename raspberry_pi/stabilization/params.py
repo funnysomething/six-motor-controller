@@ -57,6 +57,9 @@ DEFAULTS = {
     "motor": {
         # BM70 thrust at 28 W is unpublished. 2 N is the simulator estimate.
         "max_forward_N": 2.0,
+        # PWM ceiling for every motor, in percent. The controller plans within
+        # it and the output layer clamps to it.
+        "max_percent": 50.0,
         "reverse_ratio": 0.8,
         "deadband_pct": 8.0,
         "tau_s": 0.12,
@@ -94,6 +97,18 @@ DEFAULTS = {
 }
 
 BUOYANCY_TARGET_N = (0.4, 0.8)
+
+
+def ballast_target(params):
+    """(net buoyancy range in newtons, largest horizontal buoyancy offset in metres).
+
+    Below full PWM the vertical thrusters have little force to spare: at the
+    50% cap and the 2 N thrust estimate, a vehicle at 0.5 N with a 2 mm offset
+    could not descend level in simulation. The target is tighter to match.
+    """
+    if params["motor"]["max_percent"] < 100:
+        return (0.3, 0.5), 0.0015
+    return BUOYANCY_TARGET_N, 0.005
 
 
 def _merge(base, override):
@@ -149,6 +164,8 @@ def validate(params):
         values = params["hydro"][key]
         if len(values) != 3 or any(v < 0 for v in values):
             raise ValueError(f"hydro.{key} needs three non-negative values")
+    if not 10 <= params["motor"]["max_percent"] <= 100:
+        raise ValueError("motor.max_percent must be 10-100")
     if sorted(params["sonar"]["esp32_sensor"]) != [1, 2, 3]:
         raise ValueError("sonar.esp32_sensor must use each ESP32 sensor 1-3 exactly once")
     if params["hydro"]["mass_kg"] <= 0:

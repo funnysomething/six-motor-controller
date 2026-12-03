@@ -116,7 +116,8 @@ class HydroFitTest(unittest.TestCase):
 
 class CalibrationDiveTest(unittest.TestCase):
     def test_dive_recovers_plant_parameters(self):
-        truth = P.make_params({"hydro": {"net_buoyancy_N": 0.6, "r_cb_m": [0.004, -0.003, -0.020],
+        # Trimmed within what the 50% PWM cap can hold level while descending.
+        truth = P.make_params({"hydro": {"net_buoyancy_N": 0.4, "r_cb_m": [0.001, -0.00075, -0.020],
                                          "m_eff": [4.5, 5.5, 6.0], "i_eff": [0.029, 0.070, 0.10]},
                                "sonar": {"valid_beam_deg": 10.0}})
         plant = Plant(truth, position=(-1.0, 0.45, -0.88))
@@ -138,8 +139,8 @@ class CalibrationDiveTest(unittest.TestCase):
         for got, want in zip(hydro["m_eff"], [4.5, 5.5, 6.0]):
             self.assertAlmostEqual(got, want, delta=0.1 * want)
         self.assertAlmostEqual(hydro["i_eff"][2], 0.10, delta=0.01)
-        self.assertAlmostEqual(hydro["net_buoyancy_N"], 0.6, delta=0.05)
-        self.assertTrue(np.allclose(hydro["r_cb_m"], [0.004, -0.003, -0.020], atol=0.001))
+        self.assertAlmostEqual(hydro["net_buoyancy_N"], 0.4, delta=0.05)
+        self.assertTrue(np.allclose(hydro["r_cb_m"], [0.001, -0.00075, -0.020], atol=0.001))
         self.assertAlmostEqual(dive.result["params"]["sonar"]["valid_beam_deg"], 10.0, delta=1.0)
         self.assertTrue(dive.result["ballast_ok"])
         self.assertTrue(hydro["verified"])

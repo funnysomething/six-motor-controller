@@ -285,7 +285,8 @@ def main(argv=None):
             make_output = mc.make_output_factory(pin_factory, DigitalOutputDevice)
             for pin in mc.DIRECTION_PINS:
                 outputs.append(make_output(pin, initial_value=False))
-            output = MotorOutput(link, outputs, pause_s=params["motor"]["reversal_s"])
+            output = MotorOutput(link, outputs, pause_s=params["motor"]["reversal_s"],
+                                 max_percent=params["motor"]["max_percent"])
             output.enabled = not args.dry_run
             imu = FastImu(bus)
             for group, error in imu.optional_error.items():

@@ -172,6 +172,7 @@ class Esp32Link:
 class MotorOutput:
     """Signed percents in Pi motor order onto PWM magnitudes and DIR lines.
 
+    Every command is clamped to `max_percent`, whatever the layer above asks.
     A direction change waits until the motor's PWM is acknowledged at zero
     and has stayed there for the reversal pause; until then that motor gets
     zero. This repeats the controller's reversal guard in the layer that
@@ -179,8 +180,9 @@ class MotorOutput:
     DIR high is forward, as in motor_control.py.
     """
 
-    def __init__(self, link, direction_outputs, pause_s=0.5, clock=time.monotonic):
+    def __init__(self, link, direction_outputs, pause_s=0.5, clock=time.monotonic, max_percent=50):
         self.link = link
+        self.max_percent = max_percent
         self.outputs = direction_outputs
         self.pause = pause_s
         self.clock = clock
@@ -195,7 +197,8 @@ class MotorOutput:
         pause = list(pause_override) if pause_override else [self.pause] * 6
         magnitudes, sent = [0] * 6, [0] * 6
         for i, value in enumerate(percents):
-            value = int(round(max(-100, min(100, value)))) if self.enabled else 0
+            limit = self.max_percent
+            value = int(round(max(-limit, min(limit, value)))) if self.enabled else 0
             want = (value > 0) - (value < 0)
             if want and want != self.direction[i]:
                 if self.acked[i] == 0 and now - self.stopped_at[i] >= pause[i]:

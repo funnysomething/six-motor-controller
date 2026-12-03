@@ -14,7 +14,7 @@ import numpy as np
 from ..estimation import SONAR_DOWN, SONAR_FRONT, SONAR_LEFT
 from ..allocation import thruster_matrix
 from ..mathutil import q_to_R
-from ..params import BUOYANCY_TARGET_N
+from ..params import ballast_target
 from ..supervisor import DONE, RunPlan, Supervisor
 from . import fit
 
@@ -159,7 +159,8 @@ class CalibrationDive(Supervisor):
         # The runtime must apply this coast instead of the usual 0.5 s pause.
         t = now - self.phase_start
         coast = settings["reversal"]
-        pct = self.reversal_percent if t < 1.5 else (0.0 if t < 1.5 + coast else -self.reversal_percent)
+        power = min(self.reversal_percent, self.stab.params["motor"]["max_percent"])
+        pct = power if t < 1.5 else (0.0 if t < 1.5 + coast else -power)
         percents = list(percents)
         percents[0] = pct
         self.stab.applied_forces[0] = self.stab.maps[0].to_force(pct)
@@ -294,8 +295,23 @@ class CalibrationDive(Supervisor):
                 f"{k:.1f} s -> {'none' if v is None else f'{v:.2f} s'}" for k, v in reversals.items())
                 + ". The controller keeps the 0.5 s pause.")
 
-        ok, advice = fit.ballast_advice(new["hydro"]["net_buoyancy_N"], r_cb, BUOYANCY_TARGET_N,
-                                        buoyancy_N=buoyancy_N)
+        hover = self._phase_samples("hover")
+        if hover:
+            # PWM the vertical thrusters need just to float level in place. Above
+            # 80% of the motor limit, little is left for heave and disturbances.
+            limit = params["motor"]["max_percent"]
+            vertical = [i for i, t in enumerate(params["thrusters"]) if abs(np.asarray(t["axis"])[2]) > 0.5]
+            mean_forces = np.mean([r["forces"] for r in hover], axis=0)
+            peak = max(abs(stab.maps[i].to_percent(mean_forces[i])) for i in vertical)
+            line = f"holding level takes {peak:.0f}% PWM on the busiest vertical thruster, of a {limit:.0f}% limit"
+            if peak > 0.8 * limit:
+                line += ("; little is left for descent and disturbances. Lower the net buoyancy toward "
+                         "the bottom of its target, or raise motor.max_percent")
+            report.append(line + ".")
+
+        target, max_offset = ballast_target(params)
+        ok, advice = fit.ballast_advice(new["hydro"]["net_buoyancy_N"], r_cb, target,
+                                        max_offset_m=max_offset, buoyancy_N=buoyancy_N)
         report.extend(advice)
         translation_ok = all(name in fits and fits[name]["rms_m"] < 0.02 for name in ("surge", "sway", "heave"))
         new["hydro"]["verified"] = bool(ok and translation_ok and "yaw" in fits)

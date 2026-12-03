@@ -48,8 +48,9 @@ class ThrustMap:
     """
 
     def __init__(self, max_forward_N, reverse_ratio, deadband_pct, forward_sign,
-                 polarity=1, water_scale=1.0, forward_table=None, reverse_table=None):
+                 polarity=1, water_scale=1.0, forward_table=None, reverse_table=None, max_percent=100.0):
         self.max_forward = max_forward_N
+        self.max_percent = max_percent
         self.reverse_ratio = reverse_ratio
         self.deadband = deadband_pct / 100.0
         self.forward_sign = forward_sign
@@ -59,9 +60,9 @@ class ThrustMap:
         self.tables = {1: forward_table, -1: reverse_table}
 
     def limits(self):
-        """(lowest, highest) force in the allocator's sign convention."""
-        fwd = self.max_forward * self.water_scale * self.scale
-        rev = fwd * self.reverse_ratio
+        """(lowest, highest) force in the allocator's sign convention, at `max_percent`."""
+        fwd = abs(self.to_force(self.max_percent * self.polarity))
+        rev = abs(self.to_force(-self.max_percent * self.polarity))
         return (-rev, fwd) if self.forward_sign > 0 else (-fwd, rev)
 
     def _peak(self, direction):
@@ -81,7 +82,7 @@ class ThrustMap:
             peak = self.max_forward if direction > 0 else self.max_forward * self.reverse_ratio
             x = math.sqrt(min(1.0, magnitude / peak))
             percent = 100.0 * (self.deadband + (1 - self.deadband) * x)
-        return direction * self.polarity * min(100.0, percent)
+        return direction * self.polarity * min(self.max_percent, percent)
 
     def to_force(self, percent):
         """Inverse of to_percent, used by the estimator and the simulator."""
@@ -106,7 +107,8 @@ def thrust_maps(params):
     for i, thruster in enumerate(params["thrusters"]):
         maps.append(ThrustMap(motor["max_forward_N"], motor["reverse_ratio"], motor["deadband_pct"],
                               thruster["forward_sign"], motor["polarity"][i], motor["water_scale"][i],
-                              thruster.get("forward_table"), thruster.get("reverse_table")))
+                              thruster.get("forward_table"), thruster.get("reverse_table"),
+                              motor["max_percent"]))
     return maps
 
 

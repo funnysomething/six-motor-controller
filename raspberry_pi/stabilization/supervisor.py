@@ -60,6 +60,7 @@ class Supervisor:
         self._last_descend = None
         self._level_since = None
         self._levelled_at = None
+        self.last_info = None
 
     def _enter(self, mode, now, reason=""):
         self.mode, self.mode_since = mode, now
@@ -127,13 +128,20 @@ class Supervisor:
         elif self.mode == DESCEND:
             self._descend(now)
             if elapsed > plan.descend_timeout_s:
-                self.abort(now, "descent timed out")
+                reason = "descent timed out"
+                scales = self.last_info.scales if self.last_info else []
+                if scales and scales[0] < 0.99:
+                    # Levelling was cut back: a vertical thruster is at its limit.
+                    limit = self.stab.params["motor"]["max_percent"]
+                    reason += (f": vertical thrusters at the {limit:.0f}% motor limit; trim the vehicle"
+                               " to float level and nearer neutral buoyancy")
+                self.abort(now, reason)
         extra = None
         if self.mode == HOLD:
             extra = self.hold_step(now, elapsed)
 
         if self.mode in (DESCEND, HOLD):
-            percents, _ = self.stab.step(now, extra_wrench=extra)
+            percents, self.last_info = self.stab.step(now, extra_wrench=extra)
             return self.override_outputs(now, percents)
         return self.stab.idle(now)
 

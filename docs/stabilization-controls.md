@@ -170,7 +170,7 @@ The design trims the vehicle slightly positive, so the vertical group always pus
 - roll moment |K| < 0.0475·b, the T3/T4 limit;
 - pitch moment |M| < 0.125·b, a limit T3, T4 and T5 reach together.
 
-With the simulator's 12 mm center of buoyancy offset, a 5° roll disturbance needs about 0.02 N·m to correct. That requires b ≥ 0.42 N. The design target is b between 0.4 and 0.8 N, which is 40 to 80 g of extra float. This uses about a tenth of the vertical capacity, and the vehicle surfaces on any fault.
+With the simulator's 12 mm center of buoyancy offset, a 5° roll disturbance needs about 0.02 N·m to correct. That requires b ≥ 0.42 N. The design target at full PWM is b between 0.4 and 0.8 N, which is 40 to 80 g of extra float. This uses about a tenth of the vertical capacity, and the vehicle surfaces on any fault. Under the 50% PWM cap in section 8.1 the target is 0.3 to 0.5 N, because the cap leaves about a fifth of full force.
 
 Mount the vertical propellers so that "push down" is each propeller's forward direction. Forward thrust is about 25% stronger than reverse, and the constant bias then uses the efficient direction.
 
@@ -344,7 +344,7 @@ The calibration dive runs the reversal test on T1: forward at 50% for 1.5 s, a c
 
 ### 4.3 In-water calibration dive (CAL_DIVE)
 
-This autonomous sequence runs in the tank. It runs after the bench stages, after a ballast change, and when a periodic check fails. It runs with the default gains from section 3.5, built from the simulator parameters, and the full thrust range. An untrimmed vehicle can need about 70% on one vertical thruster to stay level, so a 40% limit was dropped.
+This autonomous sequence runs in the tank. It runs after the bench stages, after a ballast change, and when a periodic check fails. It runs with the default gains from section 3.5, built from the simulator parameters, and the PWM cap `motor.max_percent`, 50% by default.
 
 | # | Test | What it measures | How |
 |---|---|---|---|
@@ -360,7 +360,7 @@ This autonomous sequence runs in the tank. It runs after the bench stages, after
 
 The fits for steps 5, 7 and 8 use the model m_eff·v' = F − d_lin·v − d_quad·v|v| + b, solved by least squares on the logged trajectory. The trajectory comes from the sonar and gyro, with velocity from the position filter's smoother. A fit passes when the model reproduces each step response within 20% RMS error.
 
-After the fit, the calibration reports ballast advice. The target is b between 0.4 and 0.8 N with the center of buoyancy directly above the center of gravity. If b is outside that range, or the horizontal offset of r_cb exceeds 5 mm, the report states the grams of ballast and the location that fixes it, then refuses to mark `hydro` verified.
+After the fit, the calibration reports ballast advice. The target is b between 0.4 and 0.8 N at full PWM, or 0.3 and 0.5 N under a PWM cap, with the center of buoyancy directly above the center of gravity. If b is outside that range, or the horizontal offset of r_cb exceeds 5 mm at full PWM or 1.5 mm under a cap, the report states the grams of ballast and the location that fixes it, then refuses to mark `hydro` verified.
 
 Abort rules during CAL_DIVE are stricter than normal: tilt above 25° or any wall closer than 15 cm stops the thrusters and the vehicle floats up.
 
@@ -469,6 +469,8 @@ The ESP32 firmware `src/six_motor_i2c.cpp` sends status v2: 32 bytes, with a seq
 
 Stop any other program that uses the I2C bus or the DIR pins first, such as `motor_control.py`. Every step writes a new file and never overwrites one.
 
+Every motor runs at 50% PWM at most. The controller plans within `motor.max_percent` in the parameters file, and the output layer clamps every command to it. `identify_motors.py` accepts 10 to 50%. Thrust grows with the square of PWM above the 8% deadband, so 50% PWM gives about a fifth of full force: 0.42 N per thruster if the 2 N full-thrust estimate is right. That leaves little for trim, so before the dive, ballast the vehicle by hand to float level and only just positive. If the dive cannot hold the vehicle level and descend, it stops after 30 s at the surface with "vertical thrusters at the 50% motor limit". Raise `max_percent` in the parameters file to allow more.
+
 1. Flash the ESP32: `pio run -e six-motor-i2c -t upload`.
 2. Motor map, propellers in water or clear of hands: `python3 -m raspberry_pi.stabilization.identify_motors --output motors.json`, then `--verify motors.json`.
 3. Sonar map. `sonar.esp32_sensor` in the parameters file names the ESP32 sensor, **Ultrasonic 1** to **3** in the motor GUI, for the front, left and down sonar, in that order. The default is `[1, 2, 3]`. With the vehicle in water, run `motor_control.py --gui`, block each sonar in turn by hand, and note which reading changes. Edit the list in `motors.json` if it differs. Then, during step 6, `status` reports `sonar_m` as front, left and down; check that the values match the tank.
@@ -486,13 +488,15 @@ With the simulator's estimated parameters:
 | Test | Result |
 |---|---|
 | Quiet hold | under 1 cm jitter, under 1 degree tilt |
-| 0.5 N push along x | peak 9.4 cm, back within 3 cm in 6 s |
+| 0.5 N push along x | peak 9.4 cm at full PWM and 11 cm at the 50% cap, back within 3 cm in 15 s |
 | 0.02 N m roll and 0.01 N m yaw torque | roll under 3 degrees, yaw under 5 degrees |
-| Plant with 30% weaker thrust and 25 to 30% more added mass | stable, under 5 cm after 20 s |
+| Plant with 30% weaker thrust and 25 to 30% more added mass, full PWM | stable, under 5 cm after 20 s. At the 50% cap it cannot hold 0.7 N of buoyancy level. |
 | T6 failed | roll and pitch under 3 degrees, height held |
 | Calibration dive against a plant with different true values | masses within 4%, yaw inertia within 4%, net buoyancy and centre of buoyancy within 0.5 mm, beam half-angle within 0.2 degrees |
 | `controlsd` with fake IMU, ESP32 and DIR pins, scrambled motor wiring | arms, descends, holds within 4 cm, finishes, no overruns |
-| Calibration dive through `controlsd`, plant hanging 11 degrees nose up at the surface | completes and recovers the same values as the direct dive |
+| Calibration dive through `controlsd` at the 50% cap, plant trimmed to 0.4 N and 1 mm offset | completes and recovers the same values as the direct dive; peak PWM 50% |
+| Same, plant at 0.6 N and 4 mm offset | stays level at the surface, stops after 30 s and names the motor limit |
+| Trim limits at the 50% cap and 2 N full thrust | descends at 0.3 to 0.5 N with 1 mm offset, and at 0.4 N with 2 mm; not at 0.5 N with 2 mm |
 
 ### 8.3 Changes from the plan above, found while building
 
@@ -508,6 +512,7 @@ With the simulator's estimated parameters:
 - Changing the hold point keeps the attitude integrator. Clearing it let the vehicle fall back to its resting tilt and lose the down echo.
 - The runtime tells the controller the thrust it actually sent. The output layer's own reversal lock sometimes holds a motor at zero, and the position model and the fits need to know.
 - With no bench rig, a verified dive also marks the `motor` section verified, because the fits are in the default curve's units.
+- All motors are capped at 50% PWM, from `motor.max_percent`. The dive report states how much of the cap the vertical thrusters need to hold level, and the ballast target tightens under the cap.
 
 ### 8.4 Not built or not tested yet
 
