@@ -731,7 +731,7 @@ class ProtocolTests(unittest.TestCase):
         bus = DualSensorBus()
         pwm = motors.I2CPwm(bus, Message)
         pwm.set_percentages((30,) * 6)
-        self.assertEqual(bus.requested_size, 29)
+        self.assertEqual(bus.requested_size, 32)
         self.assertEqual(pwm.ultrasonic_samples[:2], ((self.clock.now, 1, 1234),
                                                 (self.clock.now, 1, 2345)))
         first, second = pwm.ultrasonic_samples[:2]
@@ -756,6 +756,22 @@ class ProtocolTests(unittest.TestCase):
         legacy.set_percentages((30,) * 6)
         self.assertEqual(legacy.ultrasonic_samples[:2], ((self.clock.now, 1, 1234), None))
 
+    def test_status_v2_blocks_report_measurement_age(self):
+        def block(sensor, state, sequence, mm, age):
+            data = bytes((0xD1 + sensor, (sequence << 2) | state)) + mm.to_bytes(2, "little") + bytes((age,))
+            return data + bytes((motors.checksum(data),))
+
+        prefix = bytes(14)
+        status = prefix + block(0, 1, 5, 1234, 12) + block(1, 2, 9, 0, 3) + block(2, 1, 1, 900, 255)
+        samples = motors.parse_status_v2_ranges(status, 10.0)
+        self.assertEqual(samples[0], (10.0 - 0.12, 1, 1234))
+        self.assertEqual(samples[1], (10.0 - 0.03, 2, 0))
+        self.assertIsNone(samples[2])  # age unknown
+        corrupt = bytearray(status)
+        corrupt[19] ^= 1
+        kept = motors.parse_status_v2_ranges(bytes(corrupt), 11.0, samples)
+        self.assertEqual(kept[0], samples[0])
+
     def test_third_sensor_extension_and_bad_or_missing_readings(self):
         class TripleBus(Bus):
             states = [1, 1, 1]
@@ -777,7 +793,7 @@ class ProtocolTests(unittest.TestCase):
         bus = TripleBus()
         pwm = motors.I2CPwm(bus, Message)
         pwm.set_percentages((30,) * 6)
-        self.assertEqual(bus.requested_size, 29)
+        self.assertEqual(bus.requested_size, 32)
         self.assertEqual([sample[2] for sample in pwm.ultrasonic_samples], [321, 1234, 2345])
         third = pwm.ultrasonic_samples[2]
         bus.distances = [400, 1400, 2500]

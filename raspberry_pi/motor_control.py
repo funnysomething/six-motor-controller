@@ -346,6 +346,26 @@ def parse_pwm_map(value):
     return channels
 
 
+def parse_status_v2_ranges(status, received_at, previous=(None, None, None)):
+    """Six-byte v2 sonar blocks: magic, sequence and state, mm, age in 10 ms, XOR.
+
+    Returns (measured_at, state, mm) per sensor, keeping the previous value
+    for a block that fails its checksum.
+    """
+    samples = list(previous)
+    for sensor in range(3):
+        block = status[14 + sensor * 6:20 + sensor * 6]
+        if len(block) != 6 or block[0] != 0xD1 + sensor or block[5] != checksum(block[:5]):
+            continue
+        state = block[1] & 3
+        mm = int.from_bytes(block[2:4], "little")
+        if block[4] == 255:
+            samples[sensor] = None
+        elif state != 1 or 20 <= mm <= 3000:
+            samples[sensor] = (received_at - block[4] * 0.01, state, mm)
+    return samples
+
+
 class I2CPwm:
     """Raw I2C frames; no SMBus register or length bytes are added."""
 
@@ -387,15 +407,19 @@ class I2CPwm:
             # Separate write/read transactions give the ESP32 callback time to
             # apply all six channels. Its first read may contain old status.
             time.sleep(0.005)
-            reply = self.message.read(self.address, 29)
+            # 32 bytes covers status v2; v1 firmware sends 29 and pads the rest.
+            reply = self.message.read(self.address, 32)
             self.bus.i2c_rdwr(reply)
             status = bytes(reply)
-            if (len(status) >= 14 and status[:2] == b"\x5a\x01"
+            if (len(status) >= 14 and status[0] == 0x5A and status[1] in (1, 2)
                     and status[2:6] == sequence and status[6] == 0
                     and status[7:13] == bytes(values)
                     and status[13] == checksum(status[:13])):
                 samples = list(self.ultrasonic_samples)
                 received_at = time.monotonic()
+                if status[1] == 2:
+                    self.ultrasonic_samples = tuple(parse_status_v2_ranges(status, received_at, samples))
+                    return
                 for sensor, offset, magic, check_start in ((0, 14, 0xD1, 0),
                                                           (1, 19, 0xD2, 19),
                                                           (2, 24, 0xD3, 24)):
