@@ -42,13 +42,6 @@ class UnderwaterUartSensor {
   template <typename Port>
   bool poll(Port &port, uint32_t now) {
     bool updated = false;
-    if (waiting && now - requestedAt >= 60) {
-      waiting = false;
-      decoder.reset();
-      state = 3;
-      distance = 0;
-      updated = true;
-    }
     for (uint8_t budget = 64; budget && port.available(); --budget) {
       const uint8_t value = port.read();
       uint16_t mm;
@@ -59,6 +52,15 @@ class UnderwaterUartSensor {
         distance = valid ? mm : 0;
         updated = true;
       }
+    }
+    // A delayed loop may find a complete reply already buffered. Give it a
+    // chance to decode before timing out the outstanding request.
+    if (waiting && now - requestedAt >= 60) {
+      waiting = false;
+      decoder.reset();
+      state = 3;
+      distance = 0;
+      updated = true;
     }
     return updated;
   }

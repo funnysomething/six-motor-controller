@@ -128,6 +128,32 @@ int main() {
   assert(wrap.poll(wrapPort, 0x2CU));
   assert(wrap.state == 3);
 
+  // A complete buffered response survives a loop delayed beyond the timeout.
+  UnderwaterUartSensor delayed;
+  FakePort delayedPort;
+  delayed.request(delayedPort, 2000);
+  delayedPort.input = {0xFF, 0x07, 0xA1, 0xA7};
+  assert(delayed.poll(delayedPort, 2070));
+  assert(delayed.state == 1 && delayed.distance == 1953);
+
+  // A partial response can finish at the timeout boundary.
+  delayed.request(delayedPort, 2300);
+  delayedPort.input = {0xFF, 0x04};
+  assert(!delayed.poll(delayedPort, 2310));
+  delayedPort.input = {0xD2, 0xD5};
+  assert(delayed.poll(delayedPort, 2360));
+  assert(delayed.state == 1 && delayed.distance == 1234);
+
+  // Incomplete and corrupt buffered replies must still time out.
+  delayed.request(delayedPort, 2600);
+  delayedPort.input = {0xFF, 0x07};
+  assert(delayed.poll(delayedPort, 2660));
+  assert(delayed.state == 3 && delayed.distance == 0);
+  delayed.request(delayedPort, 2900);
+  delayedPort.input = {0xFF, 0x07, 0xA1, 0xA6};
+  assert(delayed.poll(delayedPort, 2970));
+  assert(delayed.state == 3 && delayed.distance == 0);
+
   // The third UART has its own partial packet and timeout state as well.
   UnderwaterUartSensor third;
   FakePort thirdPort;

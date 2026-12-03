@@ -9,7 +9,7 @@ It supports the same Picamera2/IMX500 camera, desktop preview, and timed collect
 
 ## Ultrasonic distance sensor on the Pi
 
-For the GUI sensor connected to **ESP32 TX0/GPIO1 and RX0/GPIO3 over I2C**, follow [Ultrasonic sensor in the GUI](../README.md#ultrasonic-sensor-in-the-gui). That section covers the SEN0598 300 cm underwater UART sensor, signal voltage levels, and UART0 programming connections. Upload the updated firmware and copy the updated motor controller script; the GUI displays distance automatically. The direct-Pi HC-SR04 instructions below do not apply to the underwater UART sensor.
+For the three GUI sensors connected to ESP32 UARTs, follow [Ultrasonic sensor in the GUI](../README.md#ultrasonic-sensor-in-the-gui). The ESP32 sends their readings to the Pi over I2C. That section covers the SEN0598 300 cm underwater UART sensor, signal voltage levels, and sensor 2's UART0 programming connections. Upload the updated firmware and copy the updated motor controller script; the GUI displays distance automatically. The direct-Pi HC-SR04 instructions below do not apply to the underwater UART sensor.
 
 `ultrasonic_test.py` reads a four-pin HC-SR04-style sensor directly from the Pi. It needs no ESP32 firmware or serial link. The default BCM GPIO pins do not overlap the six-motor direction GPIOs below.
 
@@ -181,7 +181,7 @@ alongside it and specify both `--camera-model` and `--camera-python` explicitly.
 Camera loading and simultaneous motor/camera operation still require Pi hardware
 testing; local tests use simulated devices.
 
-The GUI shows **Ultrasonic 1**, **Ultrasonic 2**, and **Ultrasonic 3** using the same I2C heartbeat, including when motors are stopped. Sensor 1 uses ESP32 RX0/GPIO3 and TX0/GPIO1; sensor 2 uses ESP32 RX/GPIO21 and TX/GPIO19; sensor 3 uses ESP32 RX/GPIO25 and TX/GPIO26. Connect each sensor TX to its ESP32 RX, and sensor RX to ESP32 TX, with the voltage translation described in the main wiring guide. Each reading independently shows centimeters, no underwater echo/outside 2-300 cm, no valid UART response, or stale readings. An I2C link failure marks all three unavailable and disables the motor directions. In manual mode, sensor readings do not change motor speeds. Update both the firmware and Pi script for three readings; older firmware leaves unsupported sensors unavailable.
+The GUI shows **Ultrasonic 1**, **Ultrasonic 2**, and **Ultrasonic 3** using the same I2C heartbeat, including when motors are stopped. Sensor 1 uses ESP32 RX/GPIO26 and TX/GPIO25; sensor 2 uses ESP32 RXD0/GPIO3 and TXD0/GPIO1; sensor 3 uses ESP32 RX/GPIO19 and TX/GPIO21. Connect each sensor TX to its ESP32 RX, and sensor RX to ESP32 TX, with the voltage translation described in the main wiring guide. Each reading independently shows centimeters, no underwater echo/outside 2-300 cm, no valid UART response, or stale readings. An I2C link failure marks all three unavailable and disables the motor directions. In manual mode, sensor readings do not change motor speeds. Update both the firmware and Pi script for three readings; older firmware leaves unsupported sensors unavailable.
 
 #### Automatic depth control
 
