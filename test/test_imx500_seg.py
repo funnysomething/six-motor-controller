@@ -83,6 +83,109 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual((found, tracked, hoop.state), ([], [], 'unknown'))
 
 
+class FakeCameraTests(unittest.TestCase):
+    """The camera loop against stand-ins for Picamera2 and IMX500 (the real ones exist only on the Pi)."""
+
+    def fake_modules(self, scaler_crop, frames):
+        import types
+        image = np.full((960, 1280, 3), (190, 205, 195), np.uint8)
+        image[300:500, 750:950] = (20, 30, 220)
+        net = outputs(((375, 150, 475, 250), .9, 0))
+
+        class Request:
+            def __init__(self, n):
+                self.n = n
+
+            def get_metadata(self):
+                return dict(ScalerCrop=scaler_crop, SensorTimestamp=self.n * 66_000_000, n=self.n)
+
+            def make_array(self, name):
+                assert name == 'main'
+                return image.copy()
+
+            def release(self):
+                pass
+
+        class Picamera2:
+            camera_properties = dict(ScalerCropMaximum=(0, 0, 4056, 3040))
+            camera_controls = {}
+
+            def __init__(self, num):
+                self.n, self.config = 0, None
+
+            def create_preview_configuration(self, **kwargs):
+                return kwargs
+
+            def configure(self, config):
+                self.config = config
+
+            def start(self):
+                pass
+
+            def stop(self):
+                self.stopped = True
+
+            def capture_request(self):
+                self.n += 1
+                if self.n > frames:
+                    raise KeyboardInterrupt
+                return Request(self.n)
+
+        class IMX500:
+            camera_num = 0
+
+            def __init__(self, path):
+                pass
+
+            def get_input_size(self):
+                return (640, 480)
+
+            def show_network_fw_progress_bar(self):
+                pass
+
+            def get_outputs(self, metadata, add_batch=False):
+                return None if metadata['n'] == 1 else net
+
+        picamera2 = types.ModuleType('picamera2')
+        picamera2.Picamera2 = Picamera2
+        devices = types.ModuleType('picamera2.devices')
+        devices.IMX500 = IMX500
+        picamera2.devices = devices
+        return {'picamera2': picamera2, 'picamera2.devices': devices}
+
+    def run_fake(self, scaler_crop, frames=5):
+        import json
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'network.rpk').touch()
+            args = imx500_seg.parse_args(['--model', str(root / 'network.rpk'), '--log', str(root / 'run.jsonl'),
+                                          '--seconds', '30', '--video', str(root / 'run.mp4')])
+            with patch.dict('sys.modules', self.fake_modules(scaler_crop, frames)):
+                try:
+                    code = imx500_seg.run(args)
+                except KeyboardInterrupt:
+                    code = 130
+            lines = [json.loads(line) for line in (root / 'run.jsonl').read_text().splitlines()]
+            return code, lines, (root / 'run.mp4').exists()
+
+    def test_full_view_logs_every_frame(self):
+        code, lines, video = self.run_fake((0, 0, 4056, 3040))
+        self.assertEqual(code, 130)
+        self.assertEqual(lines[0]['field_of_view']['status'], 'full')
+        frames = lines[1:]
+        self.assertEqual(len(frames), 5)
+        self.assertEqual([f['network_output'] for f in frames], [False, True, True, True, True])
+        self.assertEqual(frames[-1]['detections'][0]['name'], 'testudo')
+        self.assertEqual(frames[-1]['detections'][0]['box_px'], [750., 300., 950., 500.])
+        self.assertEqual(frames[-1]['schema_version'], 3)
+        self.assertTrue(video)
+
+    def test_cropped_view_stops_before_tracking(self):
+        with self.assertRaises(RuntimeError):
+            self.run_fake((1014, 760, 2028, 1520))
+
+
 class ArgumentTests(unittest.TestCase):
     def test_requires_model_43_frame_and_matching_labels(self):
         with tempfile.TemporaryDirectory() as directory:
