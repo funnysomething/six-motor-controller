@@ -30,7 +30,12 @@ from picamera2.devices import IMX500
 print(f"python ok: numpy {numpy.__version__}, opencv {cv2.__version__}")
 EOF
 if command -v rpicam-hello >/dev/null; then
-  rpicam-hello --list-cameras 2>&1 | grep -qi imx500 || fail "no IMX500 camera listed by rpicam-hello --list-cameras"
+  # Capture first: grep -q exiting early would SIGPIPE rpicam-hello and fail the pipe under pipefail.
+  cameras="$(rpicam-hello --list-cameras 2>&1 || true)"
+  if ! grep -qi imx500 <<<"$cameras"; then
+    fail "no IMX500 camera listed by rpicam-hello --list-cameras (is another program using it?)"
+    say "$cameras"
+  fi
 else
   fail "rpicam-hello not found: sudo apt install rpicam-apps"
 fi
