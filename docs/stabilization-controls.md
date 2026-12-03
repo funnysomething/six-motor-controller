@@ -481,6 +481,12 @@ Every motor runs at 50% PWM at most. The controller plans within `motor.max_perc
 
 After `arm`, the vehicle waits 5 s, measures gyro bias for 10 s while floating, levels itself, descends at 10 cm/s once the down sonar sees the floor, and holds. `abort` and `stop` work at any time while the link is up and need no token. `--token` makes `arm` require one. Any fault stops the thrusters and the vehicle floats up. `--realtime` needs root and gives the loop real-time priority, which helps when vision runs on the same Pi.
 
+**Without sonar.** Until the sonars give readings, run the hold with `--no-sonar`:
+
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --no-sonar --hold-seconds 60
+
+It needs only the IMU calibration and the motor map. After the surface calibration it goes straight to HOLD and keeps roll, pitch and heading. It does not hold position or depth, and it skips the sonar checks; the tilt, IMU, ESP32, overrun and leak checks still abort. It does not cancel buoyancy, so a positively buoyant vehicle stays at the surface. `--push-down N` adds a fixed downward force of up to 1 N. The calibration dive cannot run without sonar. Without the dive, the buoyancy torque feedforward uses the default hydro values, and the attitude integral removes the remaining offset. This mode passed a dry run on the Pi on 2026-12-03: overruns 0, worst IMU age 4.6 ms, no link misses, HOLD then DONE.
+
 ### 8.2 Simulation results
 
 With the simulator's estimated parameters:
