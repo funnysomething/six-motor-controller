@@ -142,16 +142,25 @@ def run(args):
     print('Loading the network into the IMX500; the first load can take minutes.', flush=True)
     imx500.show_network_fw_progress_bar()
     camera.start()
-    begin, frames, missing, checked = time.monotonic(), 0, 0, False
+    # The clock starts at the first frame: the firmware upload (about 45 s on first load) happens inside
+    # the first capture and must not count against --seconds or the frame rate.
+    begin, frames, missing, checked = None, 0, 0, False
+    window_start, window_frames = None, 0
     try:
         with args.log.open('w') as log:
-            while time.monotonic() - begin < args.seconds:
+            while begin is None or time.monotonic() - begin < args.seconds:
+                waited = time.perf_counter()
                 request = camera.capture_request()
+                grabbed = time.perf_counter()
                 try:
                     metadata = request.get_metadata()
                     image = request.make_array('main')
                 finally:
                     request.release()
+                copied = time.perf_counter()
+                if begin is None:
+                    begin = window_start = time.monotonic()
+                    print(f'First frame after {grabbed - waited:.1f} s (firmware upload). Timing starts now.', flush=True)
                 if not checked:
                     fov = field_of_view(metadata, camera.camera_properties, camera.camera_controls)
                     print(f"Field of view: {fov['status']} {fov}", flush=True)
@@ -163,26 +172,39 @@ def run(args):
                 missing += outputs is None  # network result not ready for this frame
                 t = time.monotonic() - begin
                 found, tracked, hoop, timing = pipeline.step(outputs, image, t)
-                state = record(found, tracked, hoop, timing, t, metadata.get('SensorTimestamp', 0))
-                state['network_output'] = outputs is not None
-                log.write(json.dumps(state) + '\n')
-                frames += 1
+                if frames:  # the first wait includes the firmware upload
+                    timing['wait_ms'] = (grabbed - waited) * 1e3
+                timing['copy_ms'] = (copied - grabbed) * 1e3
+                kpi = imx500.get_kpi_info(metadata) if hasattr(imx500, 'get_kpi_info') else None
+                if kpi:
+                    timing['dnn_ms'], timing['dsp_ms'] = (float(v) for v in kpi)
+                started = time.perf_counter()
                 if args.video is not None:
                     import cv2
                     if writer is None:
                         writer = cv2.VideoWriter(str(args.video), cv2.VideoWriter_fourcc(*'mp4v'), args.fps,
                                                  (args.width, args.height))
                     writer.write(draw(image, found, tracked, hoop, pipeline.camera))
-                if frames % max(1, round(args.fps)) == 0:
-                    elapsed = time.monotonic() - begin
-                    print(f"{frames / elapsed:5.1f} FPS | statue {state['testudo']['state']} | "
-                          f"hoop {state['hoop']['state']} | no network output {missing} | {state['timing_ms']}",
-                          flush=True)
+                    timing['video_ms'] = (time.perf_counter() - started) * 1e3
+                state = record(found, tracked, hoop, timing, t, metadata.get('SensorTimestamp', 0))
+                state['network_output'] = outputs is not None
+                log.write(json.dumps(state) + '\n')
+                frames += 1
+                window_frames += 1
+                now = time.monotonic()
+                if now - window_start >= 1:
+                    shown = {k: round(v, 1) for k, v in timing.items()}
+                    print(f"{window_frames / (now - window_start):5.1f} FPS | statue {state['testudo']['state']} "
+                          f"({len(tracked)} seen) | hoop {state['hoop']['state']} | detections {len(found)} | "
+                          f"no network output {missing} | ms {shown}", flush=True)
+                    window_start, window_frames = now, 0
     finally:
         camera.stop()
         if writer is not None:
             writer.release()
-    print(f'{frames} frames in {time.monotonic() - begin:.1f} s, {missing} without network output. Log: {args.log}')
+    elapsed = time.monotonic() - begin if begin is not None else 0.
+    print(f'{frames} frames in {elapsed:.1f} s after the first frame ({frames / max(elapsed, 1e-9):.1f} FPS), '
+          f'{missing} without network output. Log: {args.log}')
     return 0
 
 
