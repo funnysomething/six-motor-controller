@@ -50,6 +50,11 @@ class RunPlan:
     # and do not cancel buoyancy, so the vehicle floats unless pushed down.
     use_sonar: bool = True
     push_down_N: float = 0.0
+    # Tilt held outside the deadband this long, without improving by
+    # stall_tilt_change_rad, means the thrusters are not moving the vehicle:
+    # out of water, or a thruster or its power has failed.
+    stall_s: float = 5.0
+    stall_tilt_change_rad: float = math.radians(1)
 
 
 class Supervisor:
@@ -152,8 +157,31 @@ class Supervisor:
 
         if self.mode in (DESCEND, HOLD):
             percents, self.last_info = self.stab.step(now, extra_wrench=extra)
+            stall = self._stall(now)
+            if stall:
+                self.abort(now, stall)
+                return self.stab.idle(now)
             return self.override_outputs(now, percents)
         return self.stab.idle(now)
+
+    def _stall(self, now):
+        """A reason to stop when the attitude correction moves nothing, else None."""
+        error = self.last_info.attitude_error[:2] if self.last_info else np.zeros(2)
+        roll, pitch, _ = self.stab.attitude.euler
+        tilt = max(abs(roll), abs(pitch))
+        if not np.any(error):
+            self._stall_since = None
+            return None
+        if getattr(self, "_stall_since", None) is None:
+            self._stall_since, self._stall_tilt = now, tilt
+            return None
+        if self._stall_tilt - tilt >= self.plan.stall_tilt_change_rad:
+            self._stall_since, self._stall_tilt = now, tilt  # it is levelling
+            return None
+        if now - self._stall_since >= self.plan.stall_s:
+            return (f"tilt stayed at {math.degrees(tilt):.1f} deg for {self.plan.stall_s:.0f} s while the "
+                    "thrusters pushed: out of water, or a thruster or its power is not working")
+        return None
 
     def hold_step(self, now, elapsed):
         """Hold the spot for the planned time. Returns an extra test wrench or None."""
