@@ -34,6 +34,17 @@ ULTRASONIC_STALE_SECONDS = 1.0
 DEPTH_MOTOR_PAIRS = ((0, 1), (2, 3), (4, 5))
 DEPTH_FULL_SPEED_CM = 3.0
 DEPTH_STOP_CM = 10.0
+# Six-axis drive: axis label and keys, then key -> (axis, sign). Axes follow
+# stabilization.manual.AXES: surge, sway, heave, roll, pitch, yaw.
+DRIVE_AXIS_LABELS = (("Surge (+ forward)", "W forward, S back"),
+                     ("Sway (+ right)", "D right, A left"),
+                     ("Heave (+ down)", "F down, R up"),
+                     ("Roll (+ right side down)", "Right / Left arrows"),
+                     ("Pitch (+ nose up)", "Up / Down arrows"),
+                     ("Yaw (+ nose right)", "E right, Q left"))
+DRIVE_KEYS = {"w": (0, 1), "s": (0, -1), "d": (1, 1), "a": (1, -1), "f": (2, 1), "r": (2, -1),
+              "Right": (3, 1), "Left": (3, -1), "Up": (4, 1), "Down": (4, -1), "e": (5, 1), "q": (5, -1)}
+DRIVE_AXES = tuple(range(6))
 HEADER_CHIP_LABELS = {"pinctrl-bcm2835", "pinctrl-bcm2711", "pinctrl-rp1"}
 MOTOR_GPIO_PINS = sorted(DIRECTION_PINS)
 # Raspberry Pi thermals, sampled off the Tk thread.
@@ -884,7 +895,7 @@ class PiThermalMonitor:
 class MotorGui:
     """Small optional Tk interface; hardware requests never block Tk callbacks."""
 
-    def __init__(self, root, controller, camera=None, thermals=None):
+    def __init__(self, root, controller, camera=None, thermals=None, mixer=None, drive_notice=None):
         import tkinter as tk
         from tkinter import ttk
 
@@ -1033,6 +1044,7 @@ class MotorGui:
         self.pi_temperature_fg = self.pi_temperature_label.cget("fg")
         ttk.Label(thermal_frame, textvariable=self.pi_throttle, wraplength=330).grid(
             row=1, column=0, sticky="w", pady=2)
+        self._build_drive_tab(tk, ttk, mixer, drive_notice)
         camera_frame = ttk.Frame(self.tabs, padding=16)
         self.tabs.add(camera_frame, text="Testudo camera")
         self.camera_tab = camera_frame
@@ -1060,9 +1072,129 @@ class MotorGui:
                   wraplength=820).grid(row=4, column=0, columnspan=2, sticky="w", pady=12)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.bind("<Escape>", lambda event: self.stop())
+        root.bind("<KeyPress>", self.drive_key_down, add="+")
+        root.bind("<KeyRelease>", self.drive_key_up, add="+")
+        root.bind("<FocusOut>", lambda event: self.clear_drive_keys(), add="+")
         root.after(50, self.poll)
         if camera is not None:
             root.after(0, self.start_camera)
+
+    def _build_drive_tab(self, tk, ttk, mixer, notice):
+        self.mixer = mixer
+        self.drive_enabled = tk.BooleanVar(self.root, value=False)
+        self.axis_values = [tk.IntVar(self.root, value=0) for _ in DRIVE_AXES]
+        self.drive_power = tk.IntVar(self.root, value=100)
+        self.key_strength = tk.IntVar(self.root, value=50)
+        self.drive_output = tk.StringVar(self.root, value="Motors 1-6: stopped")
+        self.held_keys = set()
+        self.release_jobs = {}
+        frame = ttk.Frame(self.tabs, padding=16)
+        self.tabs.add(frame, text="Six-axis drive")
+        frame.columnconfigure(1, weight=1)
+        ttk.Label(frame, text="Six-axis drive", font=("TkDefaultFont", 16, "bold")).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        if mixer is None:
+            text = notice or "Start with --params motors.json (a verified motor map) to drive by axis."
+        else:
+            text = ("Each axis mixes all six thrusters from the motor layout. Sliders hold a demand; "
+                    "keys add one while held. Space, Escape or STOP ALL stops and turns drive off.")
+        ttk.Label(frame, text=text, wraplength=820).grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 12))
+        self.drive_toggle = ttk.Checkbutton(frame, text="Enable six-axis drive", variable=self.drive_enabled,
+                                            command=self.toggle_drive,
+                                            state="normal" if mixer is not None else "disabled")
+        self.drive_toggle.grid(row=2, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        for axis, (name, keys) in enumerate(DRIVE_AXIS_LABELS):
+            ttk.Label(frame, text=name).grid(row=3 + axis, column=0, sticky="w")
+            tk.Scale(frame, from_=-100, to=100, orient="horizontal", variable=self.axis_values[axis],
+                     highlightthickness=0).grid(row=3 + axis, column=1, sticky="ew", padx=10)
+            ttk.Label(frame, text=keys).grid(row=3 + axis, column=2, sticky="w")
+        ttk.Button(frame, text="Center all axes", command=self.center_axes).grid(
+            row=9, column=0, sticky="w", pady=8)
+        ttk.Label(frame, text="Max motor power (%)").grid(row=10, column=0, sticky="w")
+        tk.Scale(frame, from_=10, to=100, orient="horizontal", variable=self.drive_power, highlightthickness=0,
+                 command=self.set_drive_power).grid(row=10, column=1, sticky="ew", padx=10)
+        ttk.Label(frame, text="Key strength (% of axis)").grid(row=11, column=0, sticky="w")
+        tk.Scale(frame, from_=10, to=100, orient="horizontal", variable=self.key_strength,
+                 highlightthickness=0).grid(row=11, column=1, sticky="ew", padx=10)
+        ttk.Label(frame, textvariable=self.drive_output, font=("TkDefaultFont", 13)).grid(
+            row=12, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ttk.Label(frame, text="Axes are body axes: surge + forward, sway + right, heave + down, "
+                  "roll + right side down, pitch + nose up, yaw + nose right. Full scale on one axis "
+                  "drives its busiest motor to the power limit. Combined demands shrink together, "
+                  "keeping the direction. The vehicle floats, so holding depth needs some heave down.",
+                  wraplength=820).grid(row=13, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    def toggle_drive(self):
+        if not self.drive_enabled.get():
+            self.stop()
+            return
+        if self.mixer is None or self.controller.fault is not None or self.closing:
+            self.drive_enabled.set(False)
+            return
+        # Drive replaces automatic depth control; the next poll sends the mix.
+        self.auto_enabled.set(False)
+        self.root.focus_set()
+        self.status.set("Six-axis drive on. Use the sliders or keys; Space stops.")
+
+    def center_axes(self):
+        for variable in self.axis_values:
+            variable.set(0)
+
+    def set_drive_power(self, value):
+        if self.mixer is not None:
+            self.mixer.set_power(int(float(value)))
+
+    def clear_drive_keys(self):
+        for job in self.release_jobs.values():
+            self.root.after_cancel(job)
+        self.release_jobs.clear()
+        self.held_keys.clear()
+
+    @staticmethod
+    def _drive_key(event):
+        if event.widget.winfo_class() in ("Entry", "TEntry", "Spinbox", "TSpinbox"):
+            return None
+        key = event.keysym if len(event.keysym) > 1 else event.keysym.lower()
+        return key if key in DRIVE_KEYS or key == "space" else None
+
+    def drive_key_down(self, event):
+        if not self.drive_enabled.get():
+            return
+        key = self._drive_key(event)
+        if key == "space":
+            self.stop()
+        elif key is not None:
+            job = self.release_jobs.pop(key, None)
+            if job is not None:
+                self.root.after_cancel(job)
+            self.held_keys.add(key)
+
+    def drive_key_up(self, event):
+        key = self._drive_key(event)
+        if key in self.held_keys:
+            # Key auto-repeat sends release and press pairs: wait before letting go.
+            self.release_jobs[key] = self.root.after(
+                80, lambda: (self.held_keys.discard(key), self.release_jobs.pop(key, None)))
+
+    def drive_demand(self):
+        demand = [variable.get() / 100.0 for variable in self.axis_values]
+        for key in self.held_keys:
+            axis, sign = DRIVE_KEYS[key]
+            demand[axis] += sign * self.key_strength.get() / 100.0
+        return [max(-1.0, min(1.0, value)) for value in demand]
+
+    def update_drive(self):
+        if self.mixer is None or not self.drive_enabled.get():
+            return
+        speeds = self.mixer.pi_speeds(self.drive_demand())
+        self.drive_output.set("Motors 1-6: " + " ".join(f"{v:+d}%" for v in speeds))
+        if (self.busy or self.closing or self.controller.fault is not None
+                or getattr(self.controller, "recovering", False)):
+            return
+        if speeds != tuple(self.controller.speeds):
+            for variable, value in zip(self.values, speeds):
+                variable.set(value)
+            self.send(speeds)
 
     def start_camera(self):
         if self.camera is not None and not self.closing:
@@ -1108,7 +1240,7 @@ class MotorGui:
         self.camera_status.set(text)
 
     def copy_group(self):
-        if self.auto_enabled.get() or self.busy or self.closing:
+        if self.auto_enabled.get() or self.drive_enabled.get() or self.busy or self.closing:
             return
         try:
             value = int(self.group_value.get())
@@ -1122,7 +1254,7 @@ class MotorGui:
         self.status.set("Group speed copied. Click Apply to send it.")
 
     def apply(self):
-        if (self.auto_enabled.get() or self.busy or self.closing
+        if (self.auto_enabled.get() or self.drive_enabled.get() or self.busy or self.closing
                 or getattr(self.controller, "recovering", False) or self.controller.fault is not None):
             return
         try:
@@ -1142,6 +1274,9 @@ class MotorGui:
         if not self.auto_enabled.get():
             self.stop()
             return
+        self.drive_enabled.set(False)
+        self.center_axes()
+        self.clear_drive_keys()
         try:
             settings = DepthControl(
                 tuple(int(value.get()) for value in self.depth_speeds),
@@ -1175,6 +1310,10 @@ class MotorGui:
 
     def stop(self):
         self.auto_enabled.set(False)
+        self.drive_enabled.set(False)
+        self.center_axes()
+        self.clear_drive_keys()
+        self.drive_output.set("Motors 1-6: stopped")
         for variable in self.values:
             variable.set(0)
         self.group_value.set(0)
@@ -1190,7 +1329,8 @@ class MotorGui:
 
     def set_controls(self, enabled):
         for widget in self.controls:
-            widget.configure(state="normal" if enabled and not self.auto_enabled.get() else "disabled")
+            widget.configure(state="normal" if enabled and not self.auto_enabled.get()
+                             and not self.drive_enabled.get() else "disabled")
         self.auto_toggle.configure(state="normal" if enabled else "disabled")
 
     def poll(self):
@@ -1207,10 +1347,11 @@ class MotorGui:
             self.worker.join()
             if result is not None:
                 self.auto_enabled.set(False)
+                self.drive_enabled.set(False)
                 self.status.set(f"Command failed: {result}")
             else:
                 self.status.set("All motors stopped." if not any(self.controller.speeds)
-                                else "Speeds applied.")
+                                else "Six-axis drive on." if self.drive_enabled.get() else "Speeds applied.")
             if self.closing:
                 self.root.destroy()
                 return
@@ -1222,11 +1363,13 @@ class MotorGui:
             variable.set(f"{speed:+d}%")
         if self.controller.fault is not None:
             self.auto_enabled.set(False)
+            self.drive_enabled.set(False)
             self.status.set(f"Motor link failed; PWM stopped: {self.controller.fault}")
         elif not self.closing and getattr(self.controller, "link_notice", ""):
             self.status.set(self.controller.link_notice)
         elif self.auto_enabled.get() and not self.busy and not self.closing:
             self.status.set("Automatic control active: speed scales over each pair's distance limits; no good reading stops its pair.")
+        self.update_drive()
         self.update_distance()
         self.update_imu()
         self.update_thermals()
@@ -1346,7 +1489,26 @@ class MotorGui:
         if not self.busy:
             self.root.destroy()  # main's finally stops motors before closing I2C.
 
-def run_gui(controller, camera=None):
+def load_drive_mixer(path):
+    """(ManualMixer or None, notice for the drive tab)."""
+    if path is None:
+        return None, None
+    try:
+        if __package__:
+            from .stabilization import params as vehicle_params
+            from .stabilization.manual import ManualMixer
+        else:
+            from stabilization import params as vehicle_params
+            from stabilization.manual import ManualMixer
+        params = vehicle_params.load(path)
+        if not params["motor"].get("map_verified"):
+            return None, f"{path}: motor map not verified. Run identify_motors.py first; six-axis drive is off."
+        return ManualMixer(params), None
+    except Exception as error:
+        return None, f"Six-axis drive is off: {error}"
+
+
+def run_gui(controller, camera=None, mixer=None, drive_notice=None):
     try:
         import tkinter as tk
     except ImportError as error:
@@ -1359,7 +1521,7 @@ def run_gui(controller, camera=None):
     previous_handlers = {}
     thermals = PiThermalMonitor()
     try:
-        app = MotorGui(root, controller, camera=camera, thermals=thermals)
+        app = MotorGui(root, controller, camera=camera, thermals=thermals, mixer=mixer, drive_notice=drive_notice)
         # Tk callbacks can swallow KeyboardInterrupt; request a normal GUI
         # shutdown from the next poll instead, without touching Tk in a handler.
         for name in ("SIGINT", "SIGTERM", "SIGHUP"):
@@ -1403,6 +1565,8 @@ def main():
                         metavar="C1,C2,C3,C4,C5,C6",
                         help="ESP32 PWM channels for Pi motors 1-6 (default: 4,5,6,1,2,3)")
     parser.add_argument("--gpiochip", type=int, help="header GPIO chip index (default: detect by label)")
+    parser.add_argument("--params", type=Path,
+                        help="vehicle parameters with a verified motor map (motors.json): enables six-axis drive")
     parser.add_argument("--diagnose", action="store_true", help="inspect GPIO chips/pin owners without changing pins")
     args = parser.parse_args()
     if args.bus < 0 or not 0x08 <= args.address <= 0x77:
@@ -1453,7 +1617,8 @@ def main():
                             from camera_control import CameraConfig, CameraSession
                         camera = CameraSession(CameraConfig(args.camera_backend, args.camera_model,
                                                             args.camera_python, args.camera_conf, args.camera_fps))
-                    run_gui(controller, camera=camera)
+                    mixer, drive_notice = load_drive_mixer(args.params)
+                    run_gui(controller, camera=camera, mixer=mixer, drive_notice=drive_notice)
                     return 1 if controller.fault is not None else 0
                 print(f"Six motors ready; I2C /dev/i2c-{args.bus}, address 0x{args.address:02x}.")
                 print(HELP)

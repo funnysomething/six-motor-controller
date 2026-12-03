@@ -113,6 +113,16 @@ Use the six sliders or number boxes to select signed speeds, then click **Apply 
 
 The GUI keeps responding during I2C transactions and reversal pauses, and shows link failures while disabling further motion controls. Sliders only edit the pending speeds; they do not start motors until Apply is clicked. Bus/address options still work with `--gui`. Run it on the Pi's desktop or through SSH with X forwarding; an ordinary headless SSH session can use the default terminal mode. Only run one controller at a time.
 
+### Six-axis drive
+
+The GUI's "Six-axis drive" tab moves the vehicle by axis instead of by motor. It needs the vehicle parameters file with a verified motor map from `identify_motors.py`, and the repository checkout, because it uses the thruster layout in `stabilization/`:
+
+```bash
+cd ~/six-motor-controller && python3 raspberry_pi/motor_control.py --gui --params motors.json
+```
+
+Tick "Enable six-axis drive". Each slider holds a demand on one axis, and keys add a demand while held: W and S surge, D and A sway, F and R heave down and up, the arrow keys pitch and roll, E and Q yaw. Space or Escape stops every motor and turns drive off. The mixer inverts the thruster matrix, so one axis moves only that axis. A sway demand, for example, also runs the front verticals against the roll that the low sway thruster makes. Full scale on one axis drives its busiest motor to "Max motor power". When several axes ask for more than that, every motor is scaled down together.
+
 #### Camera detection in the motor GUI
 
 Use the updated `motor_control.py`, `camera_control.py`, `imx500_detect.py` and `sen0140.py` from the
