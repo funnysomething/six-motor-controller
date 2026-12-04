@@ -238,11 +238,13 @@ MAX_PUSH_DOWN_N = 1.0
 MAX_PUSH_UP_N = 1.4
 
 
-# For the IMU-only and height holds at the 50% motor cap: each vertical
-# thruster gives about 0.4 N, so the full-power gains (3 rad/s) pinned the
-# thrusters at the cap from a few degrees of tilt.
-GENTLE_ATTITUDE_BANDWIDTH = 1.5  # rad/s, a quarter of the full-power tilt gain
-GENTLE_INTEGRAL_LIMIT_NM = (0.05, 0.05, 0.02)
+# For the IMU-only, tilt and height holds at the 50% motor cap. The
+# full-power gains (3 rad/s) pinned the thrusters at the cap from a few
+# degrees of tilt; 1.5 rad/s left them at 23-42% and too weak to level the
+# vehicle in the 2026-12-04 tilt run. 2.5 rad/s gives about 70% of the
+# full-power tilt gain.
+GENTLE_ATTITUDE_BANDWIDTH = 2.5  # rad/s
+GENTLE_INTEGRAL_LIMIT_NM = (0.15, 0.15, 0.03)
 
 
 def build_mission(params, args):

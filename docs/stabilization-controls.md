@@ -548,7 +548,9 @@ Every tilt run saves a log to `logs/tilt-<date>-<time>.jsonl` unless `--log` nam
 
 On the Pi on 2026-12-04, a 12 degree nose-up tilt gave T3 and T4 0.05 N each pushing the front down and T5 0.11 N pushing the back up, with zero net vertical force.
 
-**Gentler attitude gains at the 50% cap.** With `--no-sonar` and `--mode height`, the attitude loop runs at 1.5 rad/s instead of 3, which is a quarter of the tilt gain, and its integral adds at most 0.05 Nm in roll and pitch. At the 50% cap each vertical thruster gives about 0.4 N, and the full gains held them at the cap from a few degrees of tilt. `--attitude-bandwidth` sets another value. A vehicle that still sits several degrees off level with the thrusters near the cap is out of trim: move ballast until it floats level.
+**Attitude gains at the 50% cap.** With `--no-sonar`, `--mode tilt` and `--mode height`, the attitude loop runs at 2.5 rad/s instead of 3, about 70% of the tilt gain, and its integral adds at most 0.15 Nm in roll and pitch. The full gains held the thrusters at the cap from a few degrees of tilt. 1.5 rad/s, tried first, left them at 23 to 42% and too weak to level the vehicle. `--attitude-bandwidth` sets another value; the tilt gain grows with its square. A vehicle that still sits several degrees off level with the thrusters near the cap is out of trim: move ballast until it floats level.
+
+**A weak thruster.** `motor.water_scale` in the parameters file lists each thruster's thrust relative to the estimate, T1 to T6. The controller divides the force it wants by that value, so a lower value sends that thruster more PWM. On 2026-12-04 T4 pushed less than T3, so T4 is set to 0.75 in `motors.json` and `imu.json` on the Pi. If T4 still looks weaker, lower it further; if it looks stronger, raise it.
 
 ### 8.2 Simulation results
 
