@@ -325,8 +325,8 @@ def main(argv=None):
                         help="attitude loop speed in rad/s; the tilt gain grows with its square "
                              f"(default {GENTLE_ATTITUDE_BANDWIDTH} with --no-sonar or --mode height, else the params value)")
     parser.add_argument("--live", action="store_true",
-                        help="print roll, pitch and each vertical thruster's direction every 0.5 s in HOLD "
-                             "(always on in tilt mode)")
+                        help="also print roll, pitch and each vertical thruster's direction every 0.5 s "
+                             "in HOLD; the log has them either way")
     parser.add_argument("--bus", type=int, default=1)
     parser.add_argument("--gpiochip", type=int)
     parser.add_argument("--pwm-map", help="ESP32 PWM channels for Pi motors 1-6, as in motor_control.py")
@@ -415,7 +415,7 @@ def main(argv=None):
             for group, error in imu.optional_error.items():
                 print(f"{group} unavailable: {error}", file=sys.stderr)
             runtime = Runtime(params, imu, output, mission, log=log)
-            if args.mode == "tilt" or args.live:
+            if args.live:
                 runtime.live_print_every = 0.5
             server = CommandServer(runtime.status, port=args.port, token=args.token).start()
             print(f"Ready in {args.mode} mode{' (dry run)' if args.dry_run else ''}. "
