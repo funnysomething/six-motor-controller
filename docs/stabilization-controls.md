@@ -505,13 +505,21 @@ It needs only the IMU calibration and the motor map. After the surface calibrati
 
 Arm it, let go, and leave it still for the 2 s start delay and the 5 s still period. If it moves during the still period, the still period starts again. After that it holds the attitude it rests at, which need not be level. Tilting or turning it by hand drives the thrusters against the movement, and putting it back stops them. The push grows with the tilt, up to about 10 degrees, and with how fast it moves. It does not grow while a tilt is held, because bench mode has no integral. Tilts under 2 degrees give no push. It never aborts on tilt or stall; `stop` or `abort` ends it.
 
-**Height hold, in water, without the calibration dive.** To hold a height above the floor before the dive has measured buoyancy and drag, float the vehicle level in the tank and run:
+**Height hold, in water, without the calibration dive.** To hold a height above the floor before the dive has measured buoyancy and drag, hold the vehicle level at the surface and run:
 
-    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode height --hold-height 0.40 --hold-seconds 60 --log height.jsonl
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode height --hold-height 0.40 --buoyancy -0.6 --hold-seconds 60 --log height.jsonl
 
-It needs only the IMU calibration and the motor map. Keep the vehicle still through the 2 s start delay and the 5 s still period. `--start-delay` and `--still-seconds` change them; the calibration dive keeps a 10 s still period. It holds level and its heading, and holds the height on the down sonar. The height is the down sonar range times the cosine of roll and pitch, measured from the sonar face. The height target starts where the vehicle is at the first down reading and moves to `--hold-height` at 10 cm/s. A PI loop with rate damping sets the vertical push: 2.5 N per metre of error, 2.0 N per m/s, and an integral that starts at `hydro.net_buoyancy_N` and learns the real buoyancy. The push is limited to 1.4 N up and 1 N down, and holding level keeps priority over it. `status` reports `height_m`, `height_target_m`, `vertical_push_N` and `buoyancy_estimate_N`; the last settles at the push that holds the vehicle still, which is its net buoyancy.
+It needs only the IMU calibration and the motor map. Keep the vehicle still through the 2 s start delay and the 5 s still period, and let go when it prints HOLD. `--start-delay` and `--still-seconds` change those times. Only the vertical thrusters T3, T4 and T5 run. They hold roll and pitch, and a PID loop on the down sonar sets their combined vertical push. They cannot turn the vehicle, so heading drifts.
 
-It aborts and turns every thruster off, so a positively buoyant vehicle floats up, on any of these:
+The height is the down sonar range times the cosine of roll and pitch, measured from the sonar face. The height target starts where the vehicle is at the first down reading and moves to `--hold-height` at 10 cm/s. The PID loop:
+
+- P: `--height-kp`, default 2.5 N per metre of height error.
+- I: `--height-ki`, default 0.3 N per metre-second. The integral is the push that cancels buoyancy. It starts at `--buoyancy`, in newtons, negative for a vehicle that sinks; the default is `hydro.net_buoyancy_N`. It then learns the real value. It stops growing while the push is at a limit.
+- D: `--height-kd`, default 2.0 N per m/s of vertical speed. It acts on the measured speed, smoothed over the sonar readings, so a jump in the target gives no kick.
+
+The push is limited to 1.4 N up and 1 N down, and holding level keeps priority over it. `status` reports `height_m`, `height_target_m`, `vertical_push_N` (upward), `buoyancy_estimate_N`, and `pid_N` with the P, I and D parts.
+
+It aborts and turns every thruster off on any of these:
 
 - no down sonar reading within 5 s of starting the hold;
 - no down sonar reading for 2 s after that;
@@ -519,6 +527,8 @@ It aborts and turns every thruster off, so a positively buoyant vehicle floats u
 - the IMU, ESP32, overrun or leak checks.
 
 Tilt never aborts it, not past 30 degrees and not on the stall check. The front and left sonars are not used. Check the sonar map first (step 3): if `sonar.esp32_sensor` names the wrong sensor for down, the loop holds the wrong distance.
+
+**Gentler attitude gains at the 50% cap.** With `--no-sonar` and `--mode height`, the attitude loop runs at 1.5 rad/s instead of 3, which is a quarter of the tilt gain, and its integral adds at most 0.05 Nm in roll and pitch. At the 50% cap each vertical thruster gives about 0.4 N, and the full gains held them at the cap from a few degrees of tilt. `--attitude-bandwidth` sets another value. A vehicle that still sits several degrees off level with the thrusters near the cap is out of trim: move ballast until it floats level.
 
 ### 8.2 Simulation results
 

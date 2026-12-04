@@ -73,6 +73,11 @@ class Stabilizer:
         # False keeps the attitude integral at zero: proportional and rate
         # terms only, so a held tilt gives a steady push that does not grow.
         self.use_integral = True
+        # False gives no yaw torque: for runs where the thrusters that can turn
+        # the vehicle are off.
+        self.control_yaw = True
+        # Largest torque the attitude integral may add, roll, pitch, yaw (Nm).
+        self.integral_limit_Nm = np.array([0.2, 0.2, 0.05])
         control = params["control"]
         # Tilt errors under the deadband give no torque and do not grow the
         # integral, so a vehicle at rest near level leaves the thrusters off.
@@ -168,6 +173,8 @@ class Stabilizer:
             error = np.sign(error) * np.maximum(np.abs(error) - self.attitude_deadband, 0.0)
             rate = self.gyro - self.attitude.bias
             torque = -g.att_kp * error - g.att_kd * rate - g.att_ki * self.integral
+            if not self.control_yaw:
+                torque[2] = 0.0
             info.attitude_error = error
             self.last_torque = torque
         force_body = np.zeros(3)
@@ -221,7 +228,7 @@ class Stabilizer:
                 self.integral += info.attitude_error * dt
                 # Limit the integral torque, not the integral: enough for a 6 mm
                 # buoyancy offset in roll and pitch, and for reaction torque in yaw.
-                limit = np.array([0.2, 0.2, 0.05]) / np.maximum(g.att_ki, 1e-9)
+                limit = self.integral_limit_Nm / np.maximum(g.att_ki, 1e-9)
                 self.integral = np.clip(self.integral, -limit, limit)
             if not self.target.hold_yaw:
                 self.integral[2] = 0

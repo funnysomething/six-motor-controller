@@ -10,6 +10,7 @@ acknowledges the stop, the DIR lines stay put for 1.1 s so the ESP32's own
 """
 
 import argparse
+import copy
 import json
 import math
 import sys
@@ -162,7 +163,9 @@ class Runtime:
             snapshot.update(
                 height_m=None if mission.height_m is None else round(mission.height_m, 3),
                 height_target_m=None if mission.target_m is None else round(mission.target_m, 3),
-                vertical_push_N=round(mission.push_N, 3), buoyancy_estimate_N=round(mission.integral_N, 3))
+                vertical_push_N=round(mission.push_N, 3), buoyancy_estimate_N=round(-mission.integral_N, 3),
+                pid_N=None if mission.pid is None else [round(mission.pid.p, 3), round(mission.pid.integral, 3),
+                                                        round(mission.pid.d, 3)])
         with self.lock:
             self.snapshot = snapshot
         if self.log is not None:
@@ -215,8 +218,24 @@ MAX_PUSH_DOWN_N = 1.0
 MAX_PUSH_UP_N = 1.4
 
 
+# For the IMU-only and height holds at the 50% motor cap: each vertical
+# thruster gives about 0.4 N, so the full-power gains (3 rad/s) pinned the
+# thrusters at the cap from a few degrees of tilt.
+GENTLE_ATTITUDE_BANDWIDTH = 1.5  # rad/s, a quarter of the full-power tilt gain
+GENTLE_INTEGRAL_LIMIT_NM = (0.05, 0.05, 0.02)
+
+
 def build_mission(params, args):
+    gentle = args.no_sonar or args.mode == "height"
+    bandwidth = getattr(args, "attitude_bandwidth", None)
+    if bandwidth is None and gentle:
+        bandwidth = GENTLE_ATTITUDE_BANDWIDTH
+    if bandwidth is not None:
+        params = copy.deepcopy(params)
+        params["control"]["attitude_bandwidth_rad_s"] = bandwidth
     stab = Stabilizer(params)
+    if gentle:
+        stab.integral_limit_Nm = np.array(GENTLE_INTEGRAL_LIMIT_NM)
     plan = RunPlan(hold_height_m=args.hold_height, hold_seconds=args.hold_seconds,
                    start_delay_s=args.start_delay, use_sonar=not args.no_sonar,
                    push_down_N=args.push_down - args.push_up)
@@ -232,7 +251,8 @@ def build_mission(params, args):
     if args.mode == "bench":
         return BenchTest(stab, plan)
     if args.mode == "height":
-        return HeightHold(stab, plan, max_push_up_N=MAX_PUSH_UP_N, max_push_down_N=MAX_PUSH_DOWN_N)
+        return HeightHold(stab, plan, max_push_up_N=MAX_PUSH_UP_N, max_push_down_N=MAX_PUSH_DOWN_N,
+                          kp=args.height_kp, ki=args.height_ki, kd=args.height_kd, buoyancy_N=args.buoyancy)
     if args.mode == "dive":
         plan.hold_seconds = math.inf
         return CalibrationDive(stab, plan)
@@ -268,6 +288,18 @@ def main(argv=None):
                              f"at most {MAX_PUSH_UP_N}")
     parser.add_argument("--push-down", type=float, default=0.0,
                         help=f"with --no-sonar, a fixed downward push in newtons, at most {MAX_PUSH_DOWN_N}")
+    parser.add_argument("--height-kp", type=float,
+                        help=f"height mode PID: newtons per metre of height error (default {HeightHold.KP_N_PER_M})")
+    parser.add_argument("--height-ki", type=float,
+                        help=f"height mode PID: newtons per metre-second (default {HeightHold.KI_N_PER_M_S})")
+    parser.add_argument("--height-kd", type=float,
+                        help=f"height mode PID: newtons per m/s of vertical speed (default {HeightHold.KD_N_PER_M_S})")
+    parser.add_argument("--buoyancy", type=float,
+                        help="height mode: net buoyancy in newtons to start from, negative if it sinks "
+                             "(default hydro.net_buoyancy_N); the PID integral then learns the real value")
+    parser.add_argument("--attitude-bandwidth", type=float,
+                        help="attitude loop speed in rad/s; the tilt gain grows with its square "
+                             f"(default {GENTLE_ATTITUDE_BANDWIDTH} with --no-sonar or --mode height, else the params value)")
     parser.add_argument("--bus", type=int, default=1)
     parser.add_argument("--gpiochip", type=int)
     parser.add_argument("--pwm-map", help="ESP32 PWM channels for Pi motors 1-6, as in motor_control.py")
@@ -281,6 +313,11 @@ def main(argv=None):
         parser.error("--no-sonar works only with --mode hold: the dive and height hold need the sonars")
     if (args.push_down or args.push_up) and not args.no_sonar:
         parser.error("--push-down and --push-up need --no-sonar")
+    if args.mode != "height" and any(v is not None for v in (args.height_kp, args.height_ki, args.height_kd,
+                                                               args.buoyancy)):
+        parser.error("--height-kp, --height-ki, --height-kd and --buoyancy need --mode height")
+    if any(v is not None and v < 0 for v in (args.height_kp, args.height_ki, args.height_kd)):
+        parser.error("PID gains must not be negative")
     if args.push_down and args.push_up:
         parser.error("give --push-down or --push-up, not both")
     if not 0 <= args.push_up <= MAX_PUSH_UP_N:

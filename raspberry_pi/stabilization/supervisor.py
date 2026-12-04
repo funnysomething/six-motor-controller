@@ -274,28 +274,63 @@ class BenchTest(Supervisor):
                                "as it rests; move it by hand")
 
 
-class HeightHold(Supervisor):
-    """In water: hold level and heading, and hold a height above the floor on the down sonar.
+class Pid:
+    """PID with derivative on the measurement rate, output limits and anti-windup.
 
-    This needs only the IMU calibration and the motor map, not the calibration
-    dive. Buoyancy is unknown, so a PI loop on the down sonar range finds the
-    vertical push that holds the height, starting from hydro.net_buoyancy_N.
-    The height target starts where the vehicle is at the first sonar fix and
-    moves to the goal at control.max_speed_m_s.
-
-    Aborts, all thrusters off, so the vehicle floats up: no
-    down sonar reading for 2 s once it has had one (or no fix within 5 s of
-    starting the hold), the down sonar under 10 cm, or the IMU or ESP32 link
-    failing. controlsd turns off the tilt and stall aborts for this mode.
+    update(error, rate, dt): error is target minus measurement; rate is the
+    measurement's rate of change. The integral term starts at `start` and
+    stops growing while the output is at a limit, unless the error pulls it
+    back off that limit.
     """
 
-    # Vertical loop for about 5 kg effective mass, bandwidth near 0.7 rad/s.
+    def __init__(self, kp, ki, kd, low, high, start=0.0):
+        self.kp, self.ki, self.kd = kp, ki, kd
+        self.low, self.high = low, high
+        self.integral = min(high, max(low, start))
+        self.p = self.d = self.output = 0.0
+
+    def update(self, error, rate, dt):
+        self.p = self.kp * error
+        self.d = -self.kd * rate
+        raw = self.p + self.integral + self.d
+        self.output = min(self.high, max(self.low, raw))
+        unwinds = (raw > self.high and error < 0) or (raw < self.low and error > 0)
+        if raw == self.output or unwinds:
+            self.integral = min(self.high, max(self.low, self.integral + self.ki * error * dt))
+        return self.output
+
+
+# Thruster indices (T3, T4, T5): the vertical thrusters.
+VERTICAL_THRUSTERS = (2, 3, 4)
+
+
+class HeightHold(Supervisor):
+    """In water: hold level and a height above the floor on the down sonar.
+
+    Only the vertical thrusters T3, T4 and T5 run. They hold roll and pitch,
+    and a PID loop on the down sonar sets their combined up or down push.
+    They cannot turn the vehicle, so heading is not held.
+
+    This needs only the IMU calibration and the motor map, not the calibration
+    dive. The PID integral is the push that cancels buoyancy. It starts at
+    the buoyancy given (hydro.net_buoyancy_N unless set; negative sinks) and
+    learns the real value. The height target starts where the vehicle is at
+    the first sonar reading and moves to the goal at control.max_speed_m_s.
+
+    Aborts, all thrusters off: no down sonar reading for 2 s once it has had
+    one (or no reading within 5 s of starting the hold), the down sonar under
+    10 cm, or the IMU or ESP32 link failing. controlsd turns off the tilt and
+    stall aborts for this mode.
+    """
+
+    # Defaults for about 5 kg effective mass, bandwidth near 0.7 rad/s.
     KP_N_PER_M = 2.5
-    KD_N_PER_M_S = 2.0
     KI_N_PER_M_S = 0.3
+    KD_N_PER_M_S = 2.0
     VELOCITY_SMOOTHING = 0.3  # weight of each new sonar velocity sample
 
-    def __init__(self, stabilizer, plan=None, max_push_up_N=1.4, max_push_down_N=1.0):
+    def __init__(self, stabilizer, plan=None, max_push_up_N=1.4, max_push_down_N=1.0,
+                 kp=None, ki=None, kd=None, buoyancy_N=None):
         plan = plan or RunPlan()
         # This class checks the down sonar itself; the parent's sonar checks
         # expect the dive's position filter and all three sonars.
@@ -303,15 +338,25 @@ class HeightHold(Supervisor):
         plan.push_down_N = 0.0
         super().__init__(stabilizer, plan)
         self.max_up, self.max_down = max_push_up_N, max_push_down_N
+        self.gains = (self.KP_N_PER_M if kp is None else kp,
+                      self.KI_N_PER_M_S if ki is None else ki,
+                      self.KD_N_PER_M_S if kd is None else kd)
+        self.buoyancy_N = (float(stabilizer.params["hydro"]["net_buoyancy_N"])
+                           if buoyancy_N is None else buoyancy_N)
         self.goal_m = plan.hold_height_m
+        self.pid = None
         self.target_m = None
         self.height_m = None
         self.velocity_m_s = 0.0
         self.measured_at = None
-        self.integral_N = 0.0
-        self.push_N = 0.0
+        self.push_N = 0.0  # upward push from the PID loop
         self.last_hold = None
         self.health = Health()
+
+    @property
+    def integral_N(self):
+        """The upward push that cancels buoyancy, as learned so far."""
+        return self.pid.integral if self.pid else -self.buoyancy_N
 
     def step(self, now, health):
         self.health = health
@@ -336,12 +381,17 @@ class HeightHold(Supervisor):
         stab = self.stab
         stab.cancel_buoyancy_force = False
         stab.buoyancy_feedforward = bool(stab.params["hydro"].get("verified"))
-        stab.target = Target(yaw=stab.attitude.yaw)
-        # Start at the guessed buoyancy: positive floats, so push down that much.
-        self.integral_N = float(stab.params["hydro"]["net_buoyancy_N"])
+        stab.healthy[:] = False
+        stab.healthy[list(VERTICAL_THRUSTERS)] = True
+        stab.control_yaw = False
+        stab.target = Target(yaw=stab.attitude.yaw, hold_yaw=False)
+        kp, ki, kd = self.gains
+        # Positive buoyancy floats, so the push that cancels it is downward.
+        self.pid = Pid(kp, ki, kd, low=-self.max_down, high=self.max_up, start=-self.buoyancy_N)
         self.target_m = self.height_m = self.measured_at = self.last_hold = None
         self.velocity_m_s = 0.0
-        self._enter(HOLD, now, f"height hold: going to {self.goal_m:.2f} m above the floor")
+        self._enter(HOLD, now, f"height hold on T3, T4, T5: going to {self.goal_m:.2f} m above the floor, "
+                               f"PID kp {kp} ki {ki} kd {kd}, buoyancy {self.buoyancy_N:+.2f} N")
 
     def _read_height(self, now):
         """Tilt-corrected down sonar height, and its rate, from each new reading."""
@@ -374,14 +424,6 @@ class HeightHold(Supervisor):
             self.target_m = self.height_m
         step = self.stab.params["control"]["max_speed_m_s"] * dt
         self.target_m += max(-step, min(step, self.goal_m - self.target_m))
-        error = self.height_m - self.target_m  # positive: too high
-        # Body Z points down, so a positive force pushes down.
-        push = self.KP_N_PER_M * error + self.KD_N_PER_M_S * self.velocity_m_s + self.integral_N
-        limited = max(-self.max_up, min(self.max_down, push))
-        unwinds = (push > self.max_down and error < 0) or (push < -self.max_up and error > 0)
-        if limited == push or unwinds:
-            # Integrate only while unsaturated, or when it pulls back off the limit.
-            self.integral_N += self.KI_N_PER_M_S * error * dt
-            self.integral_N = max(-self.max_up, min(self.max_down, self.integral_N))
-        self.push_N = limited
-        return np.array([0, 0, limited, 0, 0, 0])
+        # Positive error: too low, so push up. Body Z points down.
+        self.push_N = self.pid.update(self.target_m - self.height_m, self.velocity_m_s, dt)
+        return np.array([0, 0, -self.push_N, 0, 0, 0])
