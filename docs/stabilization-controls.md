@@ -475,16 +475,16 @@ Every motor runs at 50% PWM at most. The controller plans within `motor.max_perc
 2. Motor map, propellers in water or clear of hands: `python3 -m raspberry_pi.stabilization.identify_motors --output motors.json`, then `--verify motors.json`.
    The map found on the vehicle on 2026-12-04, by spinning one Pi motor at a time and noting which thruster ran:
 
-   | Pi motor (motor_control.py) | Thruster |
-   | --- | --- |
-   | 1 | T5 aft vertical |
-   | 2 | T3 front starboard vertical |
-   | 3 | T6 sideways |
-   | 4 | T1 starboard surge |
-   | 5 | T2 port surge |
-   | 6 | T4 front port vertical |
+   | Pi motor (motor_control.py) | Thruster | DIR GPIO (header pin) |
+   | --- | --- | --- |
+   | 1 | T5 aft vertical | GPIO6 (31) |
+   | 2 | T3 front starboard vertical | GPIO5 (29) |
+   | 3 | T6 sideways | GPIO11 (23) |
+   | 4 | T1 starboard surge | GPIO26 (37) |
+   | 5 | T2 port surge | GPIO19 (35) |
+   | 6 | T4 front port vertical | GPIO13 (33) |
 
-   In the parameters file this is `motor.pi_motor: [4, 5, 2, 6, 1, 3]`, listed for T1 to T6. Which DIR pin reverses each thruster is not confirmed yet, so `motor.polarity` still needs the identification or `--verify` run once each thruster reverses. To find a thruster's DIR pin, run `python3 -m raspberry_pi.dir_pin_test`, spin one motor with `o1` to `o6`, then toggle pins `1` to `6` one at a time and note which toggle reverses it.
+   In the parameters file the thruster column is `motor.pi_motor: [4, 5, 2, 6, 1, 3]`, listed for T1 to T6. The DIR column is `DIRECTION_PINS = (6, 5, 11, 26, 19, 13)` in `raspberry_pi/motor_control.py`, listed for Pi motors 1 to 6. The DIR wires do not follow the PWM channels, so each Pi motor's pin is the one found to reverse its thruster, on 2026-12-04. To check it again, run `python3 -m raspberry_pi.dir_pin_test` and type `f`. It spins each thruster with every pin LOW, then with one pin HIGH at a time, asks whether the airflow reversed, and prints the `DIRECTION_PINS` line to use. With the pins set, run the identification or `--verify` to set `motor.polarity`.
 3. Sonar map. `sonar.esp32_sensor` in the parameters file names the ESP32 sensor, **Ultrasonic 1** to **3** in the motor GUI, for the front, left and down sonar, in that order. The default is `[1, 2, 3]`. With the vehicle in water, run `motor_control.py --gui`, block each sonar in turn by hand, and note which reading changes. Edit the list in `motors.json` if it differs. Then, during step 6, `status` reports `sonar_m` as front, left and down; check that the values match the tank.
 4. IMU, on land with the IMU mounted: `cp motors.json imu.json`, then `python3 -m raspberry_pi.stabilization.calibrate_imu --params imu.json`. It replaces the imu section of that file in place, so run the same command again to redo it. A failed run writes nothing and keeps the previous calibration. If level moves more than 0.5 degrees after a calibration dive, the tool marks the dive's results unverified, and the dive must run again. You can hold the vehicle by hand. Each capture waits until it has been steady for 2 s. The six poses, such as upside down and nose up, only need to be within about 10 degrees. The level pose is the exception. The controller holds whatever is captured as level, and the dive would read a tilt here as a buoyancy offset. So the tool takes level three times, averages them, and requires them to agree within 1.5 degrees. Check each level hold with a bubble level or a phone level app on a flat part of the frame. In the last step, tip the nose up about 90 degrees within 1 s and hold it until the tool says done. The tool compares the gyro's angle with the accelerometer's, so the exact angle does not matter, but it must be at least 45 degrees.
 5. Bench timing with thrusters off, best with the vehicle floating in the tank so the sonars read: start `python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode dive --dive-output x.json --dry-run --log dry.jsonl &`, then run `python3 -m raspberry_pi.stabilization.runtime.check_dry_run`. The checker arms it, reads `status` every second for a minute, sends `stop`, and grades loop overruns, IMU sample age, ESP32 acknowledgements, firmware version and sonar. Add `--allow-unverified` to controlsd before the IMU is calibrated. The mission aborts within a minute because nothing levels or lowers the vehicle; that is expected.

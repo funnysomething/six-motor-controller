@@ -42,7 +42,7 @@ The script prints distance in centimeters every 0.5 seconds. Use Ctrl+C to stop 
 pio run -e six-motor-i2c -t upload
 ```
 
-Follow the [complete motor and I2C wiring table](../README.md#pin-map-from-the-supplied-diagrams). The updated diagram assigns DIR GPIOs BCM 26, 19, 13, 6, 5 and 11 to Motors 1-6 respectively (physical header pins 37, 35, 33, 31, 29 and 23). Pi GPIO4, 9, 10, 17, 22 and 27 are no longer claimed for motor direction. Copy the updated Pi script when switching drivers; the existing ESP32 firmware works unchanged.
+Follow the [complete motor and I2C wiring table](../README.md#pin-map-from-the-supplied-diagrams). The vehicle wiring assigns DIR GPIOs BCM 6, 5, 11, 26, 19 and 13 to Motors 1-6 respectively (physical header pins 31, 29, 23, 37, 35 and 33). Pi GPIO4, 9, 10, 17, 22 and 27 are no longer claimed for motor direction. Copy the updated Pi script when switching drivers; the existing ESP32 firmware works unchanged.
 
 ### Copy and configure
 

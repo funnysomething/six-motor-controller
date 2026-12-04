@@ -87,10 +87,10 @@ class GpioSetupTests(unittest.TestCase):
         original = Exception("unexpected error")
         output_type = Mock(side_effect=original)
         factory = SimpleNamespace(chip=1)
-        with self.assertRaisesRegex(RuntimeError, "Motor1 GPIO26 on gpiochip1") as caught:
-            motors.make_output_factory(factory, output_type)(26)
+        with self.assertRaisesRegex(RuntimeError, "Motor1 GPIO6 on gpiochip1") as caught:
+            motors.make_output_factory(factory, output_type)(6)
         self.assertIs(caught.exception.__cause__, original)
-        output_type.assert_called_once_with(26, initial_value=False, pin_factory=factory)
+        output_type.assert_called_once_with(6, initial_value=False, pin_factory=factory)
 
     def test_startup_cleanup_does_not_hide_original_pin_failure(self):
         output = Mock()
@@ -118,7 +118,7 @@ class GpioSetupTests(unittest.TestCase):
                 contextlib.redirect_stdout(output):
             self.assertEqual(motors.diagnose_gpio(), 1)
         self.assertIn("Header GPIO chip: /dev/gpiochip1", output.getvalue())
-        self.assertIn("Motor1 GPIO26: line 26 (GPIO26), CLAIMED, consumer='spi0'", output.getvalue())
+        self.assertIn("Motor1 GPIO6: line 6 (GPIO6), CLAIMED, consumer='spi0'", output.getvalue())
         details.assert_called_once_with("gpiochip1")
         self.assertEqual(lgpio.gpio_get_line_info.call_count, 6)
         lgpio.gpio_claim_input.assert_not_called()

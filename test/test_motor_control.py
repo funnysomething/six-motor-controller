@@ -80,7 +80,7 @@ class ControllerTests(unittest.TestCase):
         self.controller.set_speeds(values)
         self.assertEqual(self.pwm.values, (60, 50, 40, 30, 0, 100))
         self.assertEqual(self.controller.speeds, values)
-        self.assertEqual(motors.DIRECTION_PINS, (26, 19, 13, 6, 5, 11))
+        self.assertEqual(motors.DIRECTION_PINS, (6, 5, 11, 26, 19, 13))
         self.assertEqual(set(self.pins), {26, 19, 13, 6, 5, 11})
         for value, pin in zip(values, motors.DIRECTION_PINS):
             self.assertEqual(self.pins[pin].value, value > 0)
