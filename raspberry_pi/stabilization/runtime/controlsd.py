@@ -26,7 +26,7 @@ from ..calibration.imu import ImuCorrection
 from ..control import Stabilizer
 from ..estimation import SONAR_DOWN
 from ..supervisor import (ABORT, DISARMED, DONE, BenchTest, Health, HeightHold, ImuHeightHold, RunPlan,
-                          Supervisor)
+                          Supervisor, TiltHold)
 from .command_server import CommandServer
 
 IMU_PERIOD = 0.01
@@ -227,7 +227,7 @@ GENTLE_INTEGRAL_LIMIT_NM = (0.05, 0.05, 0.02)
 
 
 def build_mission(params, args):
-    gentle = args.no_sonar or args.mode == "height"
+    gentle = args.no_sonar or args.mode in ("height", "tilt")
     bandwidth = getattr(args, "attitude_bandwidth", None)
     if bandwidth is None and gentle:
         bandwidth = GENTLE_ATTITUDE_BANDWIDTH
@@ -240,7 +240,7 @@ def build_mission(params, args):
     plan = RunPlan(hold_height_m=args.hold_height, hold_seconds=args.hold_seconds,
                    start_delay_s=args.start_delay, use_sonar=not args.no_sonar,
                    push_down_N=args.push_down - args.push_up)
-    if args.no_sonar or args.mode == "height":
+    if args.no_sonar or args.mode in ("height", "tilt"):
         # Tilt never aborts these modes: not past 30 deg, and not the stall
         # check (a tilt held 5 s). The thrusters keep working to level it.
         plan.max_tilt_rad = math.inf
@@ -251,6 +251,8 @@ def build_mission(params, args):
         plan.surface_cal_s = 5.0
     if args.mode == "bench":
         return BenchTest(stab, plan)
+    if args.mode == "tilt":
+        return TiltHold(stab, plan)
     if args.mode == "height":
         hold = ImuHeightHold if args.no_sonar else HeightHold
         return hold(stab, plan, max_push_up_N=MAX_PUSH_UP_N, max_push_down_N=MAX_PUSH_DOWN_N,
@@ -264,10 +266,11 @@ def build_mission(params, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
-    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height"),
+    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt"),
                         help="bench: out of water, pushes back against hand movements from where it rests; "
                              "height: in water, holds level and --hold-height on the down sonar, "
-                             "without the calibration dive", default="hold")
+                             "without the calibration dive; tilt: in water, no sonar, holds roll and pitch "
+                             "on T3, T4 and T5 only", default="hold")
     parser.add_argument("--hold-height", type=float, default=0.40, help="metres above the floor")
     parser.add_argument("--hold-seconds", type=float, default=60.0)
     parser.add_argument("--start-delay", type=float, default=2.0,
@@ -311,8 +314,9 @@ def main(argv=None):
         parser.error("--allow-unverified needs --dry-run: do not drive thrusters on estimates")
     if args.mode == "dive" and not args.dive_output:
         parser.error("--mode dive needs --dive-output")
-    if args.no_sonar and args.mode in ("dive", "bench"):
-        parser.error("--no-sonar works only with --mode hold or height: the dive needs the sonars")
+    if args.no_sonar and args.mode in ("dive", "bench", "tilt"):
+        parser.error("--no-sonar works only with --mode hold or height: the dive needs the sonars, "
+                     "and bench and tilt never use them")
     if (args.push_down or args.push_up) and (not args.no_sonar or args.mode == "height"):
         parser.error("--push-down and --push-up need --no-sonar with --mode hold; "
                      "the height hold sets its own push")
@@ -332,7 +336,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = ("imu",) if args.mode in ("dive", "bench", "height") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = ("imu",) if args.mode in ("dive", "bench", "height", "tilt") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:

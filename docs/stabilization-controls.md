@@ -534,6 +534,12 @@ Tilt never aborts it, not past 30 degrees and not on the stall check. The front 
 
 It uses the same PID, gains and options on T3, T4 and T5, and holds the depth where the hold starts; `--hold-height` is ignored. Nothing measures height, so the accelerometer stands in. The still period's reading counts as zero vertical acceleration. The vertical acceleration integrates to a vertical speed, which leaks back to zero with a 3 s time constant, and that speed integrates to a height change, which leaks back with a 20 s time constant. The leaks stop accelerometer bias from running away, so the vehicle resists rising and sinking, but the depth it holds drifts slowly. `height_m` in `status` is that estimated change, not a measurement. Only the IMU, ESP32, overrun and leak checks abort it.
 
+**Tilt hold, in water, no sonar.** To hold only roll and pitch level:
+
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode tilt --hold-seconds 60 --log tilt.jsonl
+
+Hold the vehicle level and still through the 2 s start delay and the 5 s still period, and let go when it prints HOLD. Only T3, T4 and T5 run, and only to level the vehicle: their pushes cancel, so they add no net up or down force, and the vehicle rises or sinks by its own buoyancy. Heading is not held. Tilt never aborts it; the IMU, ESP32, overrun and leak checks do. It uses the gentler attitude gains below. On the Pi on 2026-12-04, a 12 degree nose-up tilt gave T3 and T4 0.05 N each pushing the front down and T5 0.11 N pushing the back up, with zero net vertical force.
+
 **Gentler attitude gains at the 50% cap.** With `--no-sonar` and `--mode height`, the attitude loop runs at 1.5 rad/s instead of 3, which is a quarter of the tilt gain, and its integral adds at most 0.05 Nm in roll and pitch. At the 50% cap each vertical thruster gives about 0.4 N, and the full gains held them at the cap from a few degrees of tilt. `--attitude-bandwidth` sets another value. A vehicle that still sits several degrees off level with the thrusters near the cap is out of trim: move ballast until it floats level.
 
 ### 8.2 Simulation results

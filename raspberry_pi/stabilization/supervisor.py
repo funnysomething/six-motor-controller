@@ -484,3 +484,29 @@ class ImuHeightHold(HeightHold):
         down_accel = ((R @ self.last_accel)[2] + self.reference_g) * GRAVITY_M_S2
         self.velocity_m_s += (-down_accel - self.velocity_m_s / self.VELOCITY_LEAK_S) * dt
         self.height_m += (self.velocity_m_s - self.height_m / self.HEIGHT_LEAK_S) * dt
+
+
+class TiltHold(Supervisor):
+    """In water, no sonar: hold roll and pitch level on T3, T4 and T5 only.
+
+    Nothing holds height or heading. The vertical thrusters give only the
+    torques that level the vehicle, so their pushes cancel and add no net
+    up or down force: the vehicle rises or sinks by its own buoyancy.
+    controlsd turns off the tilt and stall aborts for this mode.
+    """
+
+    def __init__(self, stabilizer, plan=None):
+        plan = plan or RunPlan()
+        plan.use_sonar = False
+        plan.push_down_N = 0.0
+        super().__init__(stabilizer, plan)
+
+    def _start_hold_without_sonar(self, now):
+        stab = self.stab
+        stab.cancel_buoyancy_force = False
+        stab.buoyancy_feedforward = bool(stab.params["hydro"].get("verified"))
+        stab.healthy[:] = False
+        stab.healthy[list(VERTICAL_THRUSTERS)] = True
+        stab.control_yaw = False
+        stab.target = Target(yaw=stab.attitude.yaw, hold_yaw=False)
+        self._enter(HOLD, now, "tilt hold on T3, T4, T5: roll and pitch only, no height or heading")
