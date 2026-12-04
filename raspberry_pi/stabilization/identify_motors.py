@@ -116,15 +116,24 @@ def ask(prompt, choices, read=input):
         print("  Answer one of: " + ", ".join(choices))
 
 
-def ask_thruster(read=input):
-    answer = ask("  Which thruster ran? 1-6 from the diagram, 0 = none, x = more than one: ",
-                 [str(i) for i in range(7)] + ["x"], read)
+def ask_again(prompt, choices, again, read=input):
+    """ask(), where r runs again() and asks once more: for a spin the operator missed."""
+    while True:
+        answer = ask(prompt + "(r = spin it again) ", list(choices) + ["r"], read)
+        if answer != "r":
+            return answer
+        again()
+
+
+def ask_thruster(read=input, again=lambda: None):
+    answer = ask_again("  Which thruster ran? 1-6 from the diagram, 0 = none, x = more than one ",
+                       [str(i) for i in range(7)] + ["x"], again, read)
     return -1 if answer == "x" else int(answer)
 
 
-def ask_jet(read=input):
-    return ask("  Which way did the water jet go? f/b forward/back, p/s port/starboard, u/d up/down, "
-               "? = could not tell: ", list(JET) + ["?"], read)
+def ask_jet(read=input, again=lambda: None):
+    return ask_again("  Which way did the water jet go? f/b forward/back, p/s port/starboard, u/d up/down, "
+                     "? = could not tell ", list(JET) + ["?"], again, read)
 
 
 def identify(spin, read=input, motors=range(1, 7), percent=30):
@@ -132,15 +141,17 @@ def identify(spin, read=input, motors=range(1, 7), percent=30):
     observations = []
     for m in motors:
         print(f"\nPi motor {m}: forward {percent}%")
-        spin(m, percent)
-        thruster = ask_thruster(read)
+        forward = lambda: spin(m, percent)  # noqa: E731
+        reverse = lambda: spin(m, -percent)  # noqa: E731
+        forward()
+        thruster = ask_thruster(read, forward)
         if thruster <= 0:
             observations.append(Observation(m, thruster))
             continue
-        jet_positive = ask_jet(read)
+        jet_positive = ask_jet(read, forward)
         print(f"Pi motor {m}: reverse {percent}%")
-        spin(m, -percent)
-        jet_negative = ask_jet(read)
+        reverse()
+        jet_negative = ask_jet(read, reverse)
         observations.append(Observation(m, thruster, jet_positive, jet_negative))
     return observations
 
@@ -155,8 +166,9 @@ def verify(spin, params, read=input, percent=30):
         pi_motor = motor["pi_motor"][i]
         print(f"\nT{i + 1}: should run and blow its jet {JET_NAMES[jet]}.")
         # Positive force along +axis: percent sign is polarity * forward_sign.
-        spin(pi_motor, percent * motor["polarity"][i] * thruster["forward_sign"])
-        if ask("  Did it? y/n: ", ["y", "n"], read) == "n":
+        command = percent * motor["polarity"][i] * thruster["forward_sign"]
+        spin(pi_motor, command)
+        if ask_again("  Did it? y/n ", ["y", "n"], lambda: spin(pi_motor, command), read) == "n":
             failures.append(f"T{i + 1}")
     return failures
 
