@@ -211,12 +211,34 @@ def verify(spin, params, read=input, percent=30):
     return failures
 
 
-def hardware_spin(controller, seconds):
+def dir_line(pi_motor, percent, set_high, levels):
+    """One line on the DIR pin of a spinning motor: what was set and what the pin reads."""
+    from .. import motor_control as mc
+    pin, header = mc.DIRECTION_PINS[pi_motor - 1], mc.DIRECTION_HEADER_PINS[pi_motor - 1]
+    want = "HIGH" if percent > 0 else "LOW"
+    measured = levels.get(pin) if levels else None
+    text = f"  DIR GPIO{pin} (header pin {header}): wanted {want}, set {'HIGH' if set_high else 'LOW'}, measured "
+    text += "?" if measured is None else measured[1].upper()
+    if (set_high != (percent > 0)) or (measured is not None and (measured[1] == "hi") != (percent > 0)):
+        text += f"  <- the pin is not {want}: check that wire for a short to ground or a wrong header pin"
+    return text
+
+
+def hardware_spin(controller, seconds, read_levels=None):
+    from .. import motor_control as mc
+    read_levels = read_levels or mc.read_pin_levels
+
     def spin(pi_motor, percent):
         speeds = [0] * 6
         speeds[pi_motor - 1] = int(percent)
         controller.set_speeds(speeds)
-        time.sleep(seconds)
+        time.sleep(min(0.3, seconds))
+        try:
+            levels = read_levels()
+        except Exception:
+            levels = None
+        print(dir_line(pi_motor, percent, bool(controller.outputs[pi_motor - 1].value), levels))
+        time.sleep(max(0.0, seconds - 0.3))
         controller.set_speeds([0] * 6)
     return spin
 
