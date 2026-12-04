@@ -19,13 +19,13 @@ Pi numbers in the code are **BCM GPIO numbers**, not physical header positions. 
 | 1 | 16 | 26 (37) |
 | 2 | 17 | 19 (35) |
 | 3 | 18 | 13 (33) |
-| 4 | 4 | 6 (31) |
-| 5 | 13 | 5 (29) |
+| 4 | 4 | 5 (29) |
+| 5 | 13 | 6 (31) |
 | 6 | 12 | 11 (23) |
 
 The table uses the confirmed wiring. The Pi defaults to PWM channel map **4,5,6,1,2,3** for logical Motors 1-6; firmware channels 1-6 remain ESP32 GPIOs 4,13,12,16,17,18. No command-line override or firmware change is needed for this mapping.
 
-The DIR assignments follow the updated Pi diagram: Motors 1-6 connect to physical header pins 37, 35, 33, 31, 29 and 23 respectively. `DIRECTION_PINS` in `raspberry_pi/motor_control.py` lists their BCM GPIO numbers in motor order. Pi GPIO4, 9, 10, 17, 22 and 27 are no longer claimed for motor direction. Copy the updated Pi script when switching drivers; the ESP32 firmware and PWM mapping need no changes.
+Motors 1-6 use physical header pins 37, 35, 33, 29, 31 and 23 respectively. Motors 4 and 5 are swapped from the Pi diagram, to match the vehicle's wiring: header pin 29 reaches Motor 4's driver and pin 31 reaches Motor 5's. `DIRECTION_PINS` in `raspberry_pi/motor_control.py` lists their BCM GPIO numbers in motor order. Pi GPIO4, 9, 10, 17, 22 and 27 are no longer claimed for motor direction. Copy the updated Pi script when switching drivers; the ESP32 firmware and PWM mapping need no changes.
 
 Connect Pi GPIO2 SDA1 (physical pin 3) to **ESP32 GPIO23 SDA**, and Pi GPIO3 SCL1 (physical pin 5) to **ESP32 GPIO22 SCL**. These ESP32 SDA/SCL assignments follow the screenshot and differ from the old accelerometer program. Connect Pi GND, ESP32 GND, all H-bridge grounds, and motor-supply negative together. The Pi is I2C master; the ESP32 is slave at **7-bit address 0x32**, using bus 1 at 100 kHz. I2C pull-ups must go to 3.3 V.
 
