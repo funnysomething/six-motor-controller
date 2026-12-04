@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import platform
 import queue
+import re
 import secrets
 import signal
 import subprocess
@@ -17,6 +18,7 @@ import time
 # BCM DIR GPIOs, Motor1 through Motor6: HIGH forward, LOW reverse.
 # Physical pins: 37, 35, 33, 31, 29, 23, per the updated Pi diagram.
 DIRECTION_PINS = (26, 19, 13, 6, 5, 11)
+DIRECTION_HEADER_PINS = (37, 35, 33, 31, 29, 23)
 MOTOR_COUNT = 6
 PWM_GPIO_PINS = (4, 13, 12, 16, 17, 18)  # ESP32 firmware channel order.
 # Confirmed wiring: logical Pi motors 1-6 use firmware PWM channels 4,5,6,1,2,3.
@@ -868,6 +870,60 @@ def pi_thermal_text(reading, now):
     return temperature_text, throttle_text, severity
 
 
+PIN_LEVEL_INTERVAL = 0.3
+PINCTRL_LINE = re.compile(r"^\s*(\d+):\s*(\S+).*?\|\s*(hi|lo)\b")
+
+
+def parse_pinctrl_levels(text):
+    """{gpio: (function, level)} from `pinctrl get` lines such as
+    '6: op -- pn | hi // GPIO6 = output'. Function op is output, ip input."""
+    levels = {}
+    for line in text.splitlines():
+        match = PINCTRL_LINE.match(line)
+        if match:
+            levels[int(match.group(1))] = (match.group(2), match.group(3))
+    return levels
+
+
+def read_pin_levels(pins=DIRECTION_PINS):
+    """Measured pad levels, read back from the pins themselves rather than
+    from what the program last set."""
+    result = subprocess.run(["pinctrl", "get", ",".join(map(str, pins))],
+                            capture_output=True, text=True, timeout=2)
+    if result.returncode != 0:
+        raise OSError(result.stderr.strip() or "pinctrl failed")
+    return parse_pinctrl_levels(result.stdout)
+
+
+class PinLevelMonitor:
+    """Reads the direction pins in a daemon thread; the GUI reads only the cached value.
+
+    latest is (levels or None, error text)."""
+
+    def __init__(self, reader=read_pin_levels, interval=PIN_LEVEL_INTERVAL):
+        self.reader, self.interval = reader, interval
+        self.latest = None
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while True:
+            try:
+                self.latest = (self.reader(), "")
+            except FileNotFoundError:
+                self.latest = (None, "pinctrl is not installed")
+                return
+            except Exception as error:
+                self.latest = (None, str(error))
+            if self.done.wait(self.interval):
+                return
+
+    def close(self):
+        self.done.set()
+        self.thread.join(timeout=2)
+
+
 class PiThermalMonitor:
     """Samples Pi thermals in a daemon thread; the GUI reads only the cached value."""
 
@@ -895,7 +951,8 @@ class PiThermalMonitor:
 class MotorGui:
     """Small optional Tk interface; hardware requests never block Tk callbacks."""
 
-    def __init__(self, root, controller, camera=None, thermals=None, mixer=None, drive_notice=None):
+    def __init__(self, root, controller, camera=None, thermals=None, mixer=None, drive_notice=None,
+                 pin_levels=None):
         import tkinter as tk
         from tkinter import ttk
 
@@ -903,6 +960,7 @@ class MotorGui:
         self.controller = controller
         self.camera = camera
         self.thermals = thermals
+        self.pin_levels = pin_levels
         self.camera_image = None
         self.camera_seen = None
         self.results = queue.Queue()
@@ -1009,6 +1067,7 @@ class MotorGui:
                 row=13 + sensor, column=0, columnspan=4, sticky="w", pady=6)
         ttk.Label(frame, textvariable=self.output_status, wraplength=580).grid(
             row=16, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self._build_signal_table(tk, ttk, frame, row=17)
         auto_frame = ttk.LabelFrame(frame, text="Automatic depth control", padding=8)
         auto_frame.grid(row=2, column=4, rowspan=10, sticky="new", padx=(18, 0))
         self.auto_toggle = ttk.Checkbutton(auto_frame, text="Enable automatic control",
@@ -1373,6 +1432,7 @@ class MotorGui:
         self.update_distance()
         self.update_imu()
         self.update_thermals()
+        self.update_signals()
         self.update_camera()
         output_problem = self.update_outputs()
         if (output_problem and self.controller.fault is None and not self.busy
@@ -1381,6 +1441,65 @@ class MotorGui:
         self.set_controls(not self.busy and not self.closing and self.controller.fault is None
                           and not getattr(self.controller, "recovering", False))
         self.root.after(50, self.poll)
+
+    def _build_signal_table(self, tk, ttk, parent, row):
+        """Per motor: Pi DIR pin set and measured, ESP32 PWM pin and duty."""
+        box = ttk.LabelFrame(parent, text="Motor signals (for wiring checks)", padding=8)
+        box.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        headings = ("Motor", "Pi DIR pin", "DIR set", "DIR measured", "ESP32 PWM pin", "PWM duty")
+        for column, text in enumerate(headings):
+            ttk.Label(box, text=text, font=("TkDefaultFont", 10, "bold")).grid(
+                row=0, column=column, sticky="w", padx=(0, 14))
+        channel_map = getattr(getattr(self.controller, "pwm", None), "channel_map", DEFAULT_PWM_MAP)
+        self.signal_labels = []
+        for motor in range(MOTOR_COUNT):
+            pwm_pin = PWM_GPIO_PINS[channel_map[motor]]
+            texts = (f"Motor {motor + 1}",
+                     f"GPIO{DIRECTION_PINS[motor]} (header pin {DIRECTION_HEADER_PINS[motor]})",
+                     "-", "-", f"GPIO{pwm_pin}", "-")
+            labels = []
+            for column, text in enumerate(texts):
+                label = tk.Label(box, text=text, anchor="w")
+                label.grid(row=motor + 1, column=column, sticky="w", padx=(0, 14))
+                labels.append(label)
+            self.signal_labels.append(labels)
+        self.signal_note = tk.StringVar(parent, value="")
+        ttk.Label(box, textvariable=self.signal_note, wraplength=760).grid(
+            row=MOTOR_COUNT + 1, column=0, columnspan=len(headings), sticky="w", pady=(6, 0))
+        self.signal_default_fg = self.signal_labels[0][3].cget("fg")
+
+    def update_signals(self):
+        sample = getattr(self.controller, "output_sample", None)
+        speeds = sample[0] if sample else tuple(self.controller.speeds)
+        directions = sample[1] if sample else None
+        levels, error = self.pin_levels.latest if (self.pin_levels and self.pin_levels.latest) else (None, "")
+        mismatch = False
+        for motor, labels in enumerate(self.signal_labels):
+            speed = speeds[motor]
+            if directions is None:
+                labels[2].config(text="unknown")
+            else:
+                labels[2].config(text=("HIGH (forward)" if directions[motor] else "LOW (reverse)")
+                                 + ("" if speed else ", stopped"))
+            measured = levels.get(DIRECTION_PINS[motor]) if levels else None
+            if measured is None:
+                labels[3].config(text="unavailable", fg=self.signal_default_fg)
+            else:
+                function, level = measured
+                wrong = directions is not None and (level == "hi") != bool(directions[motor])
+                not_output = function != "op"
+                mismatch |= wrong or not_output
+                labels[3].config(text=level.upper() + ("" if function == "op" else f" (pin is {function}, not output)"),
+                                 fg="#b42318" if wrong or not_output else self.signal_default_fg)
+            labels[5].config(text=f"{abs(speed)}%")
+        if levels is None:
+            self.signal_note.set(f"Measured levels unavailable: {error}" if error else "Reading pins...")
+        elif mismatch:
+            self.signal_note.set("Red: the pin does not match what the program set. Something else is driving "
+                                 "or shorting that pin.")
+        else:
+            self.signal_note.set("Measured levels match. If a motor still turns one way only, the DIR wire or "
+                                 "its ground is not reaching the driver: measure DIR to GND at the driver.")
 
     def update_outputs(self):
         sample = getattr(self.controller, "output_sample", None)
@@ -1520,8 +1639,10 @@ def run_gui(controller, camera=None, mixer=None, drive_notice=None):
     app = None
     previous_handlers = {}
     thermals = PiThermalMonitor()
+    pin_levels = PinLevelMonitor()
     try:
-        app = MotorGui(root, controller, camera=camera, thermals=thermals, mixer=mixer, drive_notice=drive_notice)
+        app = MotorGui(root, controller, camera=camera, thermals=thermals, mixer=mixer, drive_notice=drive_notice,
+                       pin_levels=pin_levels)
         # Tk callbacks can swallow KeyboardInterrupt; request a normal GUI
         # shutdown from the next poll instead, without touching Tk in a handler.
         for name in ("SIGINT", "SIGTERM", "SIGHUP"):
@@ -1532,6 +1653,7 @@ def run_gui(controller, camera=None, mixer=None, drive_notice=None):
         root.mainloop()
     finally:
         thermals.close()
+        pin_levels.close()
         if camera is not None:
             camera.stop()
         for signum, handler in previous_handlers.items():
