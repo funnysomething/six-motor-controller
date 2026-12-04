@@ -99,26 +99,30 @@ def update_hoop(tracker, image, t, regions):
     return tracker.update(image, t, start[0] if start else None)
 
 
-def _hoop_child(connection, memory_name, frame_size, focal_1280):
-    """Child process: run HoopTracker on each frame the camera loop hands over."""
+def _hoop_child(connection, memory_name, frame_size, focal_1280, lock, fresh, stop):
+    """Child process: run HoopTracker on the newest frame the camera loop has written."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C stops the camera loop, which then stops this process
     memory = shared_memory.SharedMemory(memory_name)
     w, h = frame_size
-    image = np.ndarray((h, w, 3), np.uint8, memory.buf)
-    masks = np.ndarray((3, h, w), bool, memory.buf, offset=h * w * 3)
+    shared_image = np.ndarray((h, w, 3), np.uint8, memory.buf)
+    shared_masks = np.ndarray((3, h, w), bool, memory.buf, offset=h * w * 3)
+    header = np.ndarray(2, np.float64, memory.buf, offset=h * w * 6)  # frame time, regions present
     focal = focal_1280 * w / 1280
     tracker = HoopTracker(Camera(focal, focal, w / 2, h / 2, frame_size), HoopModel())
     try:
-        while True:
-            job = connection.recv()
-            if job is None:
-                break
-            t, has_regions = job
+        while not stop.is_set():
+            if not fresh.wait(.2):
+                continue
+            with lock:  # copy out, so the camera loop can write the next frame while this one is solved
+                image = shared_image.copy()
+                t, has_regions = float(header[0]), bool(header[1])
+                regions = tuple(shared_masks.copy()) if has_regions else None
+                fresh.clear()
             started = time.perf_counter()
-            state = update_hoop(tracker, image, t, tuple(masks) if has_regions else None)
+            state = update_hoop(tracker, image, t, regions)
             connection.send((t, state, tracker.pose is None, (time.perf_counter() - started) * 1e3))
     finally:
-        del image, masks
+        del shared_image, shared_masks, header
         memory.close()
 
 
@@ -126,72 +130,76 @@ class HoopWorker:
     """Runs the hoop tracker in its own process on the newest frame.
 
     Inline, a slow hoop acquisition holds back the whole camera loop, so the statue rules run at the hoop's
-    rate. Here the camera loop and the statue rules keep the camera's rate, and the hoop tracker takes the
-    newest frame each time it finishes the last one: the same frames per second it got inline, on another
-    core. One frame is in flight at a time; the image and the hoop regions travel through shared memory.
+    rate. Here the camera loop writes every frame into shared memory, replacing any frame the hoop process has
+    not started, and the hoop process takes the newest one the moment it finishes the last. So the camera loop
+    and statue rules keep the camera's rate, and the hoop sees at least as many frames as it would inline.
     """
 
-    def __init__(self, frame_size, focal_1280=965., context=None):
+    def __init__(self, frame_size, focal_1280=965., context='spawn'):
+        # spawn, not fork: a child forked after OpenCV has started its threads can crash (seen as SIGSEGV).
         w, h = frame_size
         self.shape = h, w
-        self.memory = shared_memory.SharedMemory(create=True, size=h * w * 6)  # image, then three masks
+        self.memory = shared_memory.SharedMemory(create=True, size=h * w * 6 + 16)  # image, three masks, header
         try:
             self.image = np.ndarray((h, w, 3), np.uint8, self.memory.buf)
             self.masks = np.ndarray((3, h, w), bool, self.memory.buf, offset=h * w * 3)
             ctx = multiprocessing.get_context(context)
-            self.connection, child = ctx.Pipe()
-            self.process = ctx.Process(target=_hoop_child, args=(child, self.memory.name, frame_size, focal_1280),
-                                       daemon=True)
+            self.lock, self.fresh, self.stop = ctx.Lock(), ctx.Event(), ctx.Event()
+            self.header = np.ndarray(2, np.float64, self.memory.buf, offset=h * w * 6)
+            self.connection, child = ctx.Pipe(duplex=False)
+            self.process = ctx.Process(target=_hoop_child, daemon=True, args=(
+                child, self.memory.name, frame_size, focal_1280, self.lock, self.fresh, self.stop))
             self.process.start()
             child.close()
         except BaseException:
-            self.image = self.masks = None
+            self.image = self.masks = self.header = None
             self.memory.close()
             self.memory.unlink()
             raise
-        self.busy, self.searching, self.state, self.frame_t = False, True, None, None
+        self.state = self.frame_t = None
 
     def collect(self, timing, wait=False):
-        """Take the child's result if it is ready. Returns True when a new hoop state arrived."""
-        if not self.busy or not (wait or self.connection.poll()):
-            return False
+        """Take every result the hoop process has sent since the last call, as [(frame_t, state)], oldest first.
+
+        self.state and self.frame_t keep the newest. wait blocks until at least one result is in.
+        """
+        got = []
         try:
-            self.frame_t, self.state, self.searching, timing['hoop_ms'] = self.connection.recv()
+            while self.connection.poll(None if wait and not got else 0):
+                self.frame_t, self.state, _, timing['hoop_ms'] = self.connection.recv()
+                got.append((self.frame_t, self.state))
         except EOFError:
             raise RuntimeError('The hoop process stopped; its error is printed above') from None
-        self.busy = False
-        return True
+        return got
 
     def submit(self, image, found, t, timing):
-        """Hand this frame to the child unless it is still busy with an earlier one."""
-        if self.busy:
-            return False
+        """Write this frame for the hoop process, replacing one it has not started. False if it was copying."""
         if not self.process.is_alive():
             raise RuntimeError('The hoop process stopped')
         started = time.perf_counter()
-        regions = hoop_regions(found, self.shape) if self.searching else None
-        self.image[:] = image
-        if regions is not None:
-            self.masks[:] = regions
-        self.connection.send((t, regions is not None))
-        self.busy = True
+        # Regions are always sent: the hoop process uses them only while it has no hoop, as inline.
+        regions = hoop_regions(found, self.shape)
+        if not self.lock.acquire(block=False):
+            return False  # the hoop process is copying the previous frame; it gets the next one
+        try:
+            self.image[:] = image
+            if regions is not None:
+                self.masks[:] = regions
+            self.header[:] = t, regions is not None
+            self.fresh.set()
+        finally:
+            self.lock.release()
         timing['hoop_send_ms'] = (time.perf_counter() - started) * 1e3
         return True
 
     def close(self):
-        try:
-            if self.process.is_alive():
-                if self.busy:
-                    self.connection.poll(5)
-                self.connection.send(None)
-                self.process.join(5)
-        except (BrokenPipeError, EOFError, OSError):
-            pass
+        self.stop.set()
+        self.process.join(5)
         if self.process.is_alive():
             self.process.terminate()
             self.process.join(1)
         self.connection.close()
-        del self.image, self.masks
+        del self.image, self.masks, self.header
         self.memory.close()
         self.memory.unlink()
 

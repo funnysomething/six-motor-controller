@@ -109,12 +109,11 @@ class HoopWorkerTests(unittest.TestCase):
                     tracker, image, t, imx500_seg.hoop_regions(found, (480, 640)) if tracker.pose is None else None)
                 timing = {}
                 self.assertTrue(worker.submit(image, found, t, timing))
-                self.assertFalse(worker.submit(image, found, t, timing))  # one frame in flight
                 self.assertTrue(worker.collect(timing, wait=True))
+                self.assertFalse(worker.collect(timing))  # one result per frame
                 self.assertIn('hoop_ms', timing)
                 got = worker.state
                 self.assertEqual((worker.frame_t, got.state, got.phase), (t, expected.state, expected.phase))
-                self.assertEqual(worker.searching, tracker.pose is None)
                 if expected.fit is None:
                     self.assertIsNone(got.fit)
                 else:
