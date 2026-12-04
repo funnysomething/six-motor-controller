@@ -528,6 +528,12 @@ It aborts and turns every thruster off on any of these:
 
 Tilt never aborts it, not past 30 degrees and not on the stall check. The front and left sonars are not used. Check the sonar map first (step 3): if `sonar.esp32_sensor` names the wrong sensor for down, the loop holds the wrong distance.
 
+**Height hold without sonar.** Add `--no-sonar` to the height hold to run it on the IMU alone:
+
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode height --no-sonar --buoyancy -0.6 --hold-seconds 60 --log imu-height.jsonl
+
+It uses the same PID, gains and options on T3, T4 and T5, and holds the depth where the hold starts; `--hold-height` is ignored. Nothing measures height, so the accelerometer stands in. The still period's reading counts as zero vertical acceleration. The vertical acceleration integrates to a vertical speed, which leaks back to zero with a 3 s time constant, and that speed integrates to a height change, which leaks back with a 20 s time constant. The leaks stop accelerometer bias from running away, so the vehicle resists rising and sinking, but the depth it holds drifts slowly. `height_m` in `status` is that estimated change, not a measurement. Only the IMU, ESP32, overrun and leak checks abort it.
+
 **Gentler attitude gains at the 50% cap.** With `--no-sonar` and `--mode height`, the attitude loop runs at 1.5 rad/s instead of 3, which is a quarter of the tilt gain, and its integral adds at most 0.05 Nm in roll and pitch. At the 50% cap each vertical thruster gives about 0.4 N, and the full gains held them at the cap from a few degrees of tilt. `--attitude-bandwidth` sets another value. A vehicle that still sits several degrees off level with the thrusters near the cap is out of trim: move ballast until it floats level.
 
 ### 8.2 Simulation results

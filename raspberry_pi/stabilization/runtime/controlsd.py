@@ -25,7 +25,8 @@ from ..calibration.dive import CalibrationDive
 from ..calibration.imu import ImuCorrection
 from ..control import Stabilizer
 from ..estimation import SONAR_DOWN
-from ..supervisor import ABORT, DISARMED, DONE, BenchTest, Health, HeightHold, RunPlan, Supervisor
+from ..supervisor import (ABORT, DISARMED, DONE, BenchTest, Health, HeightHold, ImuHeightHold, RunPlan,
+                          Supervisor)
 from .command_server import CommandServer
 
 IMU_PERIOD = 0.01
@@ -251,7 +252,8 @@ def build_mission(params, args):
     if args.mode == "bench":
         return BenchTest(stab, plan)
     if args.mode == "height":
-        return HeightHold(stab, plan, max_push_up_N=MAX_PUSH_UP_N, max_push_down_N=MAX_PUSH_DOWN_N,
+        hold = ImuHeightHold if args.no_sonar else HeightHold
+        return hold(stab, plan, max_push_up_N=MAX_PUSH_UP_N, max_push_down_N=MAX_PUSH_DOWN_N,
                           kp=args.height_kp, ki=args.height_ki, kd=args.height_kd, buoyancy_N=args.buoyancy)
     if args.mode == "dive":
         plan.hold_seconds = math.inf
@@ -309,10 +311,11 @@ def main(argv=None):
         parser.error("--allow-unverified needs --dry-run: do not drive thrusters on estimates")
     if args.mode == "dive" and not args.dive_output:
         parser.error("--mode dive needs --dive-output")
-    if args.no_sonar and args.mode in ("dive", "height"):
-        parser.error("--no-sonar works only with --mode hold: the dive and height hold need the sonars")
-    if (args.push_down or args.push_up) and not args.no_sonar:
-        parser.error("--push-down and --push-up need --no-sonar")
+    if args.no_sonar and args.mode in ("dive", "bench"):
+        parser.error("--no-sonar works only with --mode hold or height: the dive needs the sonars")
+    if (args.push_down or args.push_up) and (not args.no_sonar or args.mode == "height"):
+        parser.error("--push-down and --push-up need --no-sonar with --mode hold; "
+                     "the height hold sets its own push")
     if args.mode != "height" and any(v is not None for v in (args.height_kp, args.height_ki, args.height_kd,
                                                                args.buoyancy)):
         parser.error("--height-kp, --height-ki, --height-kd and --buoyancy need --mode height")

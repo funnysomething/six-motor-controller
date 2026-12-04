@@ -12,6 +12,7 @@ import numpy as np
 
 from .control import Target
 from .estimation import SONAR_DOWN
+from .mathutil import q_to_R
 
 DISARMED, START_DELAY, SURFACE_CAL, DESCEND, HOLD, DONE, ABORT = (
     "DISARMED", "START_DELAY", "SURFACE_CAL", "DESCEND", "HOLD", "DONE", "ABORT")
@@ -427,3 +428,59 @@ class HeightHold(Supervisor):
         # Positive error: too low, so push up. Body Z points down.
         self.push_N = self.pid.update(self.target_m - self.height_m, self.velocity_m_s, dt)
         return np.array([0, 0, -self.push_N, 0, 0, 0])
+
+
+GRAVITY_M_S2 = 9.81
+
+
+class ImuHeightHold(HeightHold):
+    """Height hold with no sonar: the same PID on T3, T4 and T5, fed from the IMU.
+
+    Nothing measures height, so the accelerometer stands in. Its vertical
+    reading, with the still period's reading taken as zero, integrates to a
+    vertical speed and then to a height change since the hold started. Both
+    leak back toward zero, because accelerometer bias would otherwise make
+    them run away. The vehicle therefore resists rising and sinking, and the
+    integral still learns the push that cancels buoyancy, but the depth it
+    holds drifts slowly. The goal is the depth where the hold starts.
+    """
+
+    VELOCITY_LEAK_S = 3.0
+    HEIGHT_LEAK_S = 20.0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.goal_m = 0.0
+        self.last_accel = None
+        self.reference_g = None
+
+    def record_imu(self, gyro_rad_s, accel_g):
+        super().record_imu(gyro_rad_s, accel_g)
+        self.last_accel = np.asarray(accel_g, dtype=float)
+
+    def _check(self, now, health):
+        # No sonar checks: only the IMU, link, overrun, leak and tilt rules.
+        return Supervisor._check(self, now, health)
+
+    def _start_hold_without_sonar(self, now):
+        # At rest the accelerometer reads gravity: its size, with this IMU's
+        # bias, is the reference for no vertical acceleration.
+        samples = self.accel_samples or ([self.last_accel] if self.last_accel is not None else [])
+        self.reference_g = float(np.linalg.norm(np.mean(samples, axis=0))) if samples else 1.0
+        super()._start_hold_without_sonar(now)
+        self.goal_m = 0.0
+        self.height_m, self.velocity_m_s, self.measured_at = 0.0, 0.0, now
+        kp, ki, kd = self.gains
+        self.reason = (f"IMU height hold on T3, T4, T5, no sonar: holding the depth where it starts, "
+                       f"PID kp {kp} ki {ki} kd {kd}, buoyancy {self.buoyancy_N:+.2f} N")
+
+    def _read_height(self, now):
+        if self.last_accel is None or self.measured_at is None:
+            return
+        dt = min(0.1, max(0.0, now - self.measured_at))
+        self.measured_at = now
+        # Body Z points down; at rest the vertical specific force is -1 g.
+        R = q_to_R(self.stab.attitude.q)
+        down_accel = ((R @ self.last_accel)[2] + self.reference_g) * GRAVITY_M_S2
+        self.velocity_m_s += (-down_accel - self.velocity_m_s / self.VELOCITY_LEAK_S) * dt
+        self.height_m += (self.velocity_m_s - self.height_m / self.HEIGHT_LEAK_S) * dt
