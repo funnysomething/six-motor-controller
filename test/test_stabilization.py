@@ -21,8 +21,13 @@ from raspberry_pi.stabilization.plant import Harness, Plant
 from raspberry_pi.stabilization.supervisor import ABORT, DONE, HOLD, Health, RunPlan, Supervisor
 
 
+# Holding position on every axis needs more than the default three running
+# thrusters, so the full-hold simulations allow all six.
+ALL_SIX = {"control": {"max_active_thrusters": 6}}
+
+
 def holding(params=None, plant_params=None, **plant_kwargs):
-    params = params or P.make_params()
+    params = params or P.make_params(ALL_SIX)
     plant = Plant(plant_params or params, **plant_kwargs)
     stab = Stabilizer(params)
     harness = Harness(plant, stab)
@@ -169,6 +174,18 @@ class EstimationTest(unittest.TestCase):
 
 
 class ClosedLoopTest(unittest.TestCase):
+    def test_at_most_three_thrusters_run(self):
+        stab = Stabilizer(P.make_params())
+        stab.cancel_buoyancy_force = False
+        most = 0
+        for i in range(200):
+            now = i * 0.02
+            tilt = math.radians(20) * math.sin(i / 20)
+            stab.imu(now, [0.3, -0.2, 0.4], [math.sin(tilt), -math.sin(tilt / 2), -math.cos(tilt)])
+            percents, _ = stab.step(now, extra_wrench=[0.5, 0.3, -0.5, 0, 0, 0.1])
+            most = max(most, sum(1 for p in percents if p))
+        self.assertEqual(most, 3)
+
     def test_holds_spot_quietly(self):
         plant, stab, harness = holding()
         error = track(harness, 10, lambda: plant.p - stab.target.position)
@@ -196,7 +213,7 @@ class ClosedLoopTest(unittest.TestCase):
         truth = P.make_params({"motor": {"water_scale": [0.7] * 6, "max_percent": 100.0},
                                "hydro": {"m_eff": [5.0, 6.0, 6.5], "net_buoyancy_N": 0.7}})
         plant, stab, harness = holding(plant_params=truth,
-                                       params=P.make_params({"motor": {"max_percent": 100.0}}))
+                                       params=P.make_params({"motor": {"max_percent": 100.0}, **ALL_SIX}))
         plant.external_force_w = np.array([0.3, -0.3, 0.0])
         error = np.abs(track(harness, 30, lambda: plant.p - stab.target.position))
         self.assertLess(error.max(), 0.20)
@@ -233,7 +250,7 @@ class SupervisorTest(unittest.TestCase):
         return modes
 
     def test_surface_to_hold_and_back_up(self):
-        params = P.make_params()
+        params = P.make_params(ALL_SIX)
         plant = Plant(params, position=(-1.0, 0.45, -0.88), gyro_bias=(0.01, -0.008, 0.005))
         stab = Stabilizer(params)
         sup = Supervisor(stab, RunPlan(hold_height_m=0.40, hold_seconds=20))

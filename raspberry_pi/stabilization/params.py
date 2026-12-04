@@ -93,6 +93,8 @@ DEFAULTS = {
         "max_tilt_rate_rad_s": 0.52,
         "max_speed_m_s": 0.10,
         "max_force_N": [1.5, 1.0, 2.0],
+        # Thrusters allowed to run at once, to limit the battery current.
+        "max_active_thrusters": 3,
     },
 }
 
@@ -170,6 +172,8 @@ def validate(params):
         values = params["hydro"][key]
         if len(values) != 3 or any(v < 0 for v in values):
             raise ValueError(f"hydro.{key} needs three non-negative values")
+    if not 1 <= params["control"]["max_active_thrusters"] <= 6:
+        raise ValueError("control.max_active_thrusters must be 1-6")
     if not 10 <= params["motor"]["max_percent"] <= 100:
         raise ValueError("motor.max_percent must be 10-100")
     if sorted(params["sonar"]["esp32_sensor"]) != [1, 2, 3]:

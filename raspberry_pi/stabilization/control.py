@@ -80,6 +80,8 @@ class Stabilizer:
         # Thrust under this many newtons is sent as zero: any nonzero force
         # becomes at least the motor deadband in PWM, so noise would spin it.
         self.min_thrust = control.get("min_thrust_N", 0.02)
+        # At most this many thrusters run in one step, to limit the current draw.
+        self.max_active = int(control.get("max_active_thrusters", 3))
         self.integral = np.zeros(3)
         self.gyro = np.zeros(3)
         self.applied_forces = np.zeros(6)
@@ -205,7 +207,14 @@ class Stabilizer:
                             for i, (m, f) in enumerate(zip(self.maps, forces))])
         if (blocked & available).any():
             # Let the other thrusters cover what a blocked one cannot give.
-            forces, scales = self.allocator.solve(levels, available & ~blocked)
+            available = available & ~blocked
+            forces, scales = self.allocator.solve(levels, available)
+        if np.count_nonzero(np.abs(forces) >= self.min_thrust) > self.max_active:
+            # Keep the thrusters with the largest demand and solve again with
+            # only those, so they cover as much of the wrench as they can.
+            keep = np.zeros(len(forces), bool)
+            keep[np.argsort(-np.abs(forces))[:self.max_active]] = True
+            forces, scales = self.allocator.solve(levels, available & keep)
         if control_attitude:
             # Freeze the integrators while the attitude level is saturated.
             if scales[0] >= 0.999 and self.use_integral:
@@ -218,10 +227,19 @@ class Stabilizer:
                 self.integral[2] = 0
         forces = np.where(np.abs(forces) < self.min_thrust, 0.0, forces)
         percents = [m.to_percent(f) for m, f in zip(self.maps, forces)]
+        percents = self._limit_active(percents)
         percents = self.guard.update(now, percents)
         self.applied_forces = np.array([m.to_force(p) for m, p in zip(self.maps, percents)])
         info.forces, info.percents, info.scales = forces, percents, scales
         return percents, info
+
+    def _limit_active(self, percents):
+        """Zero all but the max_active largest percents."""
+        running = [i for i, p in enumerate(percents) if p]
+        if len(running) <= self.max_active:
+            return percents
+        keep = set(sorted(running, key=lambda i: -abs(percents[i]))[:self.max_active])
+        return [p if i in keep else 0.0 for i, p in enumerate(percents)]
 
     def report_sent(self, percents):
         """Thruster-order percents the output layer actually sent this step.
