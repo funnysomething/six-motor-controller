@@ -66,7 +66,7 @@ DEFAULTS = {
         "reversal_s": 0.5,
         # Pi motor number (motor_control.py order) driving T1..T6, and the sign
         # that makes a Pi command spin it forward. Set by identify_motors.py.
-        "pi_motor": [1, 2, 3, 4, 5, 6],
+        "pi_motor": [1, 2, 3, 4, 5, 6],  # vehicle map: [4, 5, 2, 6, 1, 3], docs/stabilization-controls.md 8.1
         "map_verified": False,
         "polarity": [1, 1, 1, 1, 1, 1],
         "water_scale": [1.0] * 6,
