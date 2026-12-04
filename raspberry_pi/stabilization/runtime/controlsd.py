@@ -225,6 +225,10 @@ def build_mission(params, args):
         # check (a tilt held 5 s). The thrusters keep working to level it.
         plan.max_tilt_rad = math.inf
         plan.stall_s = math.inf
+    if args.still_seconds is not None:
+        plan.surface_cal_s = args.still_seconds
+    elif args.mode != "dive":
+        plan.surface_cal_s = 5.0
     if args.mode == "bench":
         return BenchTest(stab, plan)
     if args.mode == "height":
@@ -244,7 +248,11 @@ def main(argv=None):
                              "without the calibration dive", default="hold")
     parser.add_argument("--hold-height", type=float, default=0.40, help="metres above the floor")
     parser.add_argument("--hold-seconds", type=float, default=60.0)
-    parser.add_argument("--start-delay", type=float, default=5.0)
+    parser.add_argument("--start-delay", type=float, default=2.0,
+                        help="seconds after arm before the still period (default 2)")
+    parser.add_argument("--still-seconds", type=float,
+                        help="still period that measures gyro bias and level, thrusters off "
+                             "(default 5, the dive 10)")
     parser.add_argument("--log", help="JSONL log, one line per control step")
     parser.add_argument("--dive-output", help="new parameters file for the calibration dive's results")
     parser.add_argument("--port", type=int, default=5005)

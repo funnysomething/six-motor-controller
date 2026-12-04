@@ -261,7 +261,7 @@ BOOT ─▶ SELF_TEST ─▶ DISARMED ──arm──▶ SURFACE_CAL ─▶ DESC
 ```
 
 - SELF_TEST: IMU chips answer, all three sonars return state 1 in air or water, ESP32 acknowledges zero PWM, `vehicle_params.json` is present, verified and matches the hardware ID.
-- The operator arms the vehicle over Wi-Fi while it floats at the surface. A 5 s start delay follows. Wi-Fi does not reach through water, so after the delay the vehicle runs with no link. Losing Wi-Fi is never an abort trigger. When the vehicle surfaces at the end of the run, the operator reconnects and downloads the log.
+- The operator arms the vehicle over Wi-Fi while it floats at the surface. A 2 s start delay follows (`--start-delay`). Wi-Fi does not reach through water, so after the delay the vehicle runs with no link. Losing Wi-Fi is never an abort trigger. When the vehicle surfaces at the end of the run, the operator reconnects and downloads the log.
 - SURFACE_CAL runs every dive. The vehicle floats still for 10 s. The supervisor reestimates gyro bias, captures level trim and checks the compass against the stored field.
 - DESCEND holds attitude and ramps down force until the down sonar shows a descent, then hands over to HOLD at the target height.
 
@@ -420,7 +420,7 @@ Decisions from the team, 2026-12-03, second round:
 
 6. Vehicle mass is not known yet. The dive measures net buoyancy directly from steady thrust, so mass is not needed to fly. Mass only scales the fitted centre of buoyancy offset, and the controller uses the same product.
 7. IMU sits near the centre of the vehicle. That puts the compass close to the thruster wiring, so `mag_trusted` defaults to false. The operator places the vehicle facing the front wall at the start, and yaw holds on the gyro. The dive's wall sweep measures any offset.
-8. Task: hold one spot. The supervisor runs arm, 5 s delay, 10 s surface calibration, descent at 10 cm/s, hold for a set time, then thrusters off.
+8. Task: hold one spot. The supervisor runs arm, 2 s delay, 10 s surface calibration, descent at 10 cm/s, hold for a set time, then thrusters off.
 9. Runs are short tests. No long-run thrust or buoyancy adaptation yet.
 10. Raspberry Pi 4.
 11. No bench rig. Thrust uses the default curve, corrected in water.
@@ -503,13 +503,13 @@ It needs only the IMU calibration and the motor map. After the surface calibrati
 
     python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode bench --hold-seconds 120
 
-Arm it, let go, and leave it still for the 5 s start delay and the 5 s still period. If it moves during the still period, the still period starts again. After that it holds the attitude it rests at, which need not be level. Tilting or turning it by hand drives the thrusters against the movement, and putting it back stops them. The push grows with the tilt, up to about 10 degrees, and with how fast it moves. It does not grow while a tilt is held, because bench mode has no integral. Tilts under 2 degrees give no push. It never aborts on tilt or stall; `stop` or `abort` ends it.
+Arm it, let go, and leave it still for the 2 s start delay and the 5 s still period. If it moves during the still period, the still period starts again. After that it holds the attitude it rests at, which need not be level. Tilting or turning it by hand drives the thrusters against the movement, and putting it back stops them. The push grows with the tilt, up to about 10 degrees, and with how fast it moves. It does not grow while a tilt is held, because bench mode has no integral. Tilts under 2 degrees give no push. It never aborts on tilt or stall; `stop` or `abort` ends it.
 
 **Height hold, in water, without the calibration dive.** To hold a height above the floor before the dive has measured buoyancy and drag, float the vehicle level in the tank and run:
 
     python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode height --hold-height 0.40 --hold-seconds 60 --log height.jsonl
 
-It needs only the IMU calibration and the motor map. After the 5 s start delay and the 10 s surface calibration, keep the vehicle still during both. It holds level and its heading, and holds the height on the down sonar. The height is the down sonar range times the cosine of roll and pitch, measured from the sonar face. The height target starts where the vehicle is at the first down reading and moves to `--hold-height` at 10 cm/s. A PI loop with rate damping sets the vertical push: 2.5 N per metre of error, 2.0 N per m/s, and an integral that starts at `hydro.net_buoyancy_N` and learns the real buoyancy. The push is limited to 1.4 N up and 1 N down, and holding level keeps priority over it. `status` reports `height_m`, `height_target_m`, `vertical_push_N` and `buoyancy_estimate_N`; the last settles at the push that holds the vehicle still, which is its net buoyancy.
+It needs only the IMU calibration and the motor map. Keep the vehicle still through the 2 s start delay and the 5 s still period. `--start-delay` and `--still-seconds` change them; the calibration dive keeps a 10 s still period. It holds level and its heading, and holds the height on the down sonar. The height is the down sonar range times the cosine of roll and pitch, measured from the sonar face. The height target starts where the vehicle is at the first down reading and moves to `--hold-height` at 10 cm/s. A PI loop with rate damping sets the vertical push: 2.5 N per metre of error, 2.0 N per m/s, and an integral that starts at `hydro.net_buoyancy_N` and learns the real buoyancy. The push is limited to 1.4 N up and 1 N down, and holding level keeps priority over it. `status` reports `height_m`, `height_target_m`, `vertical_push_N` and `buoyancy_estimate_N`; the last settles at the push that holds the vehicle still, which is its net buoyancy.
 
 It aborts and turns every thruster off, so a positively buoyant vehicle floats up, on any of these:
 
