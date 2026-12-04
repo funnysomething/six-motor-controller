@@ -538,7 +538,15 @@ It uses the same PID, gains and options on T3, T4 and T5, and holds the depth wh
 
     python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode tilt --hold-seconds 60 --log tilt.jsonl
 
-Hold the vehicle level and still through the 2 s start delay and the 5 s still period, and let go when it prints HOLD. Only T3, T4 and T5 run, and only to level the vehicle: their pushes cancel, so they add no net up or down force, and the vehicle rises or sinks by its own buoyancy. Heading is not held. Tilt never aborts it; the IMU, ESP32, overrun and leak checks do. It uses the gentler attitude gains below. On the Pi on 2026-12-04, a 12 degree nose-up tilt gave T3 and T4 0.05 N each pushing the front down and T5 0.11 N pushing the back up, with zero net vertical force.
+Hold the vehicle level and still through the 2 s start delay and the 5 s still period, and let go when it prints HOLD. Only T3, T4 and T5 run, and only to level the vehicle: their pushes cancel, so they add no net up or down force, and the vehicle rises or sinks by its own buoyancy. Heading is not held. Tilt never aborts it; the IMU, ESP32, overrun and leak checks do. It uses the gentler attitude gains below.
+
+Every tilt run saves a log to `logs/tilt-<date>-<time>.jsonl` unless `--log` names another file, and prints a line every 0.5 s during HOLD. Each line gives roll and pitch, the turn rates, and for T3, T4 and T5 the way each should blow the water, the percent sent and the DIR level on its pin, then what the tilt needs: for example `nose up: push front down, back up`. Compare each line with what the thrusters do. To read a saved run the same way:
+
+    python3 -m raspberry_pi.stabilization.runtime.tilt_view logs/tilt-20261204-161500.jsonl
+
+`--every 0.25` prints more often and `--all` includes the start delay and still period. Every control step in every mode also logs the corrected gyro (`gyro_dps`) and accelerometer (`accel_g`) readings, the attitude error the controller acts on (`att_error_deg`), the torque it asks for (`torque_Nm`), each thruster's force (`forces_N`, thruster order), the percent sent in thruster order (`thruster_sent_pct`) and the DIR pin levels in Pi motor order (`dir_high`). `--live` prints the same lines in the other modes.
+
+On the Pi on 2026-12-04, a 12 degree nose-up tilt gave T3 and T4 0.05 N each pushing the front down and T5 0.11 N pushing the back up, with zero net vertical force.
 
 **Gentler attitude gains at the 50% cap.** With `--no-sonar` and `--mode height`, the attitude loop runs at 1.5 rad/s instead of 3, which is a quarter of the tilt gain, and its integral adds at most 0.05 Nm in roll and pitch. At the 50% cap each vertical thruster gives about 0.4 N, and the full gains held them at the cap from a few degrees of tilt. `--attitude-bandwidth` sets another value. A vehicle that still sits several degrees off level with the thrusters near the cap is out of trim: move ballast until it floats level.
 

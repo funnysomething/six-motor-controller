@@ -27,6 +27,7 @@ from ..control import Stabilizer
 from ..estimation import SONAR_DOWN
 from ..supervisor import (ABORT, DISARMED, DONE, BenchTest, Health, HeightHold, ImuHeightHold, RunPlan,
                           Supervisor, TiltHold)
+from . import tilt_view
 from .command_server import CommandServer
 
 IMU_PERIOD = 0.01
@@ -55,6 +56,9 @@ class Runtime:
         self.pressure_baseline = None
         self.pressure = None
         self.next_pressure = 0.0
+        self.last_gyro = self.last_accel = None
+        self.live_print_every = None  # seconds between live lines, None for none
+        self.next_live_print = 0.0
         self.last_valid_sonar = [None] * 3  # (measured_at, range_m), front, left, down
         # ESP32 sensor index (0-2) to role: 0 front, 1 left, 2 down.
         self.sonar_role = {number - 1: role for role, number in enumerate(params["sonar"]["esp32_sensor"])}
@@ -83,6 +87,7 @@ class Runtime:
             if raw is not None:
                 mag_b = self.correct.mag(raw, self._thruster_percents())
         self.stab.imu(now, gyro_b, accel_b, mag_b)
+        self.last_gyro, self.last_accel = gyro_b, accel_b
         self.mission.record_imu(gyro_b, accel_b)
         self.last_imu_at = now
 
@@ -160,6 +165,20 @@ class Runtime:
             imu_errors=self.imu_errors, link_misses=self.output.link.misses_in_row,
             firmware_status=self.output.link.version, overruns=self.overruns_total,
             pressure_rise_hPa=round(health.enclosure_pressure_rise_hPa, 2))
+        info = getattr(mission, "last_info", None)
+        snapshot.update(
+            gyro_dps=None if self.last_gyro is None else [round(math.degrees(v), 2) for v in self.last_gyro],
+            accel_g=None if self.last_accel is None else [round(float(v), 4) for v in self.last_accel],
+            att_error_deg=None if info is None else [round(math.degrees(v), 2) for v in info.attitude_error],
+            torque_Nm=[round(float(v), 4) for v in stab.last_torque],
+            forces_N=(None if info is None or mission.mode not in ("HOLD", "DESCEND")
+                      else [round(float(v), 3) for v in info.forces]),
+            thruster_sent_pct=self._thruster_percents(),
+            dir_high=[int(bool(out.value)) for out in getattr(self.output, "outputs", ())] or None,
+            pi_motor=list(self.params["motor"]["pi_motor"]))
+        if self.live_print_every is not None and mission.mode == "HOLD" and now >= self.next_live_print:
+            self.next_live_print = now + self.live_print_every
+            print(tilt_view.line(snapshot, snapshot["pi_motor"]), flush=True)
         if isinstance(mission, HeightHold):
             snapshot.update(
                 height_m=None if mission.height_m is None else round(mission.height_m, 3),
@@ -305,6 +324,9 @@ def main(argv=None):
     parser.add_argument("--attitude-bandwidth", type=float,
                         help="attitude loop speed in rad/s; the tilt gain grows with its square "
                              f"(default {GENTLE_ATTITUDE_BANDWIDTH} with --no-sonar or --mode height, else the params value)")
+    parser.add_argument("--live", action="store_true",
+                        help="print roll, pitch and each vertical thruster's direction every 0.5 s in HOLD "
+                             "(always on in tilt mode)")
     parser.add_argument("--bus", type=int, default=1)
     parser.add_argument("--gpiochip", type=int)
     parser.add_argument("--pwm-map", help="ESP32 PWM channels for Pi motors 1-6, as in motor_control.py")
@@ -363,6 +385,13 @@ def main(argv=None):
 
     pwm_map = mc.parse_pwm_map(args.pwm_map) if args.pwm_map else mc.DEFAULT_PWM_MAP
     mission = build_mission(params, args)
+    if args.log is None and args.mode == "tilt":
+        # Every tilt run keeps its log, for checking directions afterwards.
+        import os
+        os.makedirs("logs", exist_ok=True)
+        args.log = time.strftime("logs/tilt-%Y%m%d-%H%M%S.jsonl")
+    if args.log:
+        print(f"Logging every control step to {args.log}")
     log = open(args.log, "a", buffering=1 << 16) if args.log else None
     pin_factory = mc.make_gpio_factory(args.gpiochip)
     outputs = []
@@ -386,6 +415,8 @@ def main(argv=None):
             for group, error in imu.optional_error.items():
                 print(f"{group} unavailable: {error}", file=sys.stderr)
             runtime = Runtime(params, imu, output, mission, log=log)
+            if args.mode == "tilt" or args.live:
+                runtime.live_print_every = 0.5
             server = CommandServer(runtime.status, port=args.port, token=args.token).start()
             print(f"Ready in {args.mode} mode{' (dry run)' if args.dry_run else ''}. "
                   f"Status v{link.version} firmware. Commands on TCP port {server.port}: status, arm, abort, stop.")
