@@ -16,11 +16,9 @@ import threading
 import time
 
 # BCM DIR GPIOs, Motor1 through Motor6: HIGH forward, LOW reverse.
-# Physical pins: 37, 35, 33, 29, 31, 23. Motors 4 and 5 differ from the Pi
-# diagram: on the vehicle, header pin 29 reaches Motor4's driver and pin 31
-# Motor5's, found by toggling one DIR pin at a time while all six spun.
-DIRECTION_PINS = (26, 19, 13, 5, 6, 11)
-DIRECTION_HEADER_PINS = (37, 35, 33, 29, 31, 23)
+# Physical pins: 37, 35, 33, 31, 29, 23, per the updated Pi diagram.
+DIRECTION_PINS = (26, 19, 13, 6, 5, 11)
+DIRECTION_HEADER_PINS = (37, 35, 33, 31, 29, 23)
 MOTOR_COUNT = 6
 PWM_GPIO_PINS = (4, 13, 12, 16, 17, 18)  # ESP32 firmware channel order.
 # Confirmed wiring: logical Pi motors 1-6 use firmware PWM channels 4,5,6,1,2,3.
