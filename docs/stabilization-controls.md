@@ -505,6 +505,23 @@ It needs only the IMU calibration and the motor map. After the surface calibrati
 
 Arm it, let go, and leave it still for the 5 s start delay and the 5 s still period. If it moves during the still period, the still period starts again. After that it holds the attitude it rests at, which need not be level. Tilting or turning it by hand drives the thrusters against the movement, and putting it back stops them. The push grows with the tilt, up to about 10 degrees, and with how fast it moves. It does not grow while a tilt is held, because bench mode has no integral. Tilts under 2 degrees give no push. It never aborts on tilt or stall; `stop` or `abort` ends it.
 
+**Height hold, in water, without the calibration dive.** To hold a height above the floor before the dive has measured buoyancy and drag, float the vehicle level in the tank and run:
+
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode height --hold-height 0.40 --hold-seconds 60 --log height.jsonl
+
+It needs only the IMU calibration and the motor map. After the 5 s start delay and the 10 s surface calibration, keep the vehicle still during both. It holds level and its heading, and holds the height on the down sonar. The height is the down sonar range times the cosine of roll and pitch, measured from the sonar face. The height target starts where the vehicle is at the first down reading and moves to `--hold-height` at 10 cm/s. A PI loop with rate damping sets the vertical push: 2.5 N per metre of error, 2.0 N per m/s, and an integral that starts at `hydro.net_buoyancy_N` and learns the real buoyancy. The push is limited to 1.4 N up and 1 N down, and holding level keeps priority over it. `status` reports `height_m`, `height_target_m`, `vertical_push_N` and `buoyancy_estimate_N`; the last settles at the push that holds the vehicle still, which is its net buoyancy.
+
+It aborts and turns every thruster off, so a positively buoyant vehicle floats up, on any of these:
+
+- no down sonar reading within 5 s of starting the hold;
+- no down sonar reading for 2 s after that;
+- the down sonar under 10 cm;
+- tilt past 30 degrees;
+- the stall check;
+- the IMU, ESP32, overrun or leak checks.
+
+The front and left sonars are not used. Check the sonar map first (step 3): if `sonar.esp32_sensor` names the wrong sensor for down, the loop holds the wrong distance.
+
 ### 8.2 Simulation results
 
 With the simulator's estimated parameters:

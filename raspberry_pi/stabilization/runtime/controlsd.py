@@ -24,7 +24,7 @@ from ..calibration.dive import CalibrationDive
 from ..calibration.imu import ImuCorrection
 from ..control import Stabilizer
 from ..estimation import SONAR_DOWN
-from ..supervisor import ABORT, DISARMED, DONE, BenchTest, Health, RunPlan, Supervisor
+from ..supervisor import ABORT, DISARMED, DONE, BenchTest, Health, HeightHold, RunPlan, Supervisor
 from .command_server import CommandServer
 
 IMU_PERIOD = 0.01
@@ -158,6 +158,11 @@ class Runtime:
             imu_errors=self.imu_errors, link_misses=self.output.link.misses_in_row,
             firmware_status=self.output.link.version, overruns=self.overruns_total,
             pressure_rise_hPa=round(health.enclosure_pressure_rise_hPa, 2))
+        if isinstance(mission, HeightHold):
+            snapshot.update(
+                height_m=None if mission.height_m is None else round(mission.height_m, 3),
+                height_target_m=None if mission.target_m is None else round(mission.target_m, 3),
+                vertical_push_N=round(mission.push_N, 3), buoyancy_estimate_N=round(mission.integral_N, 3))
         with self.lock:
             self.snapshot = snapshot
         if self.log is not None:
@@ -221,6 +226,8 @@ def build_mission(params, args):
         plan.max_tilt_rad = math.inf
     if args.mode == "bench":
         return BenchTest(stab, plan)
+    if args.mode == "height":
+        return HeightHold(stab, plan, max_push_up_N=MAX_PUSH_UP_N, max_push_down_N=MAX_PUSH_DOWN_N)
     if args.mode == "dive":
         plan.hold_seconds = math.inf
         return CalibrationDive(stab, plan)
@@ -230,8 +237,10 @@ def build_mission(params, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
-    parser.add_argument("--mode", choices=("hold", "dive", "bench"),
-                        help="bench: out of water, pushes back against hand movements from where it rests", default="hold")
+    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height"),
+                        help="bench: out of water, pushes back against hand movements from where it rests; "
+                             "height: in water, holds level and --hold-height on the down sonar, "
+                             "without the calibration dive", default="hold")
     parser.add_argument("--hold-height", type=float, default=0.40, help="metres above the floor")
     parser.add_argument("--hold-seconds", type=float, default=60.0)
     parser.add_argument("--start-delay", type=float, default=5.0)
@@ -259,8 +268,8 @@ def main(argv=None):
         parser.error("--allow-unverified needs --dry-run: do not drive thrusters on estimates")
     if args.mode == "dive" and not args.dive_output:
         parser.error("--mode dive needs --dive-output")
-    if args.no_sonar and args.mode == "dive":
-        parser.error("--no-sonar works only with --mode hold: the dive needs the sonars")
+    if args.no_sonar and args.mode in ("dive", "height"):
+        parser.error("--no-sonar works only with --mode hold: the dive and height hold need the sonars")
     if (args.push_down or args.push_up) and not args.no_sonar:
         parser.error("--push-down and --push-up need --no-sonar")
     if args.push_down and args.push_up:
@@ -274,7 +283,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = ("imu",) if args.mode in ("dive", "bench") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = ("imu",) if args.mode in ("dive", "bench", "height") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:

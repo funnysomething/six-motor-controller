@@ -272,3 +272,116 @@ class BenchTest(Supervisor):
         stab.target = Target(yaw=yaw, roll=roll, pitch=pitch)
         self._enter(HOLD, now, f"bench: holding roll {math.degrees(roll):+.1f}, pitch {math.degrees(pitch):+.1f} deg "
                                "as it rests; move it by hand")
+
+
+class HeightHold(Supervisor):
+    """In water: hold level and heading, and hold a height above the floor on the down sonar.
+
+    This needs only the IMU calibration and the motor map, not the calibration
+    dive. Buoyancy is unknown, so a PI loop on the down sonar range finds the
+    vertical push that holds the height, starting from hydro.net_buoyancy_N.
+    The height target starts where the vehicle is at the first sonar fix and
+    moves to the goal at control.max_speed_m_s.
+
+    Aborts, all thrusters off, so the vehicle floats up: tilt past 30 deg, no
+    down sonar reading for 2 s once it has had one (or no fix within 5 s of
+    starting the hold), the down sonar under 10 cm, the IMU or ESP32 link
+    failing, or a tilt the thrusters cannot correct.
+    """
+
+    # Vertical loop for about 5 kg effective mass, bandwidth near 0.7 rad/s.
+    KP_N_PER_M = 2.5
+    KD_N_PER_M_S = 2.0
+    KI_N_PER_M_S = 0.3
+    VELOCITY_SMOOTHING = 0.3  # weight of each new sonar velocity sample
+
+    def __init__(self, stabilizer, plan=None, max_push_up_N=1.4, max_push_down_N=1.0):
+        plan = plan or RunPlan()
+        # This class checks the down sonar itself; the parent's sonar checks
+        # expect the dive's position filter and all three sonars.
+        plan.use_sonar = False
+        plan.push_down_N = 0.0
+        super().__init__(stabilizer, plan)
+        self.max_up, self.max_down = max_push_up_N, max_push_down_N
+        self.goal_m = plan.hold_height_m
+        self.target_m = None
+        self.height_m = None
+        self.velocity_m_s = 0.0
+        self.measured_at = None
+        self.integral_N = 0.0
+        self.push_N = 0.0
+        self.last_hold = None
+        self.health = Health()
+
+    def step(self, now, health):
+        self.health = health
+        return super().step(now, health)
+
+    def _check(self, now, health):
+        fault = super()._check(now, health)
+        if fault or self.mode != HOLD:
+            return fault
+        age = health.sonar_age_s[SONAR_DOWN]
+        if self.height_m is None:
+            if now - self.mode_since > self.plan.first_fix_timeout_s:
+                return "no down sonar reading: check the sonar map and that it points at the floor"
+        elif age > self.plan.down_sonar_timeout_s:
+            return "down sonar stale"
+        down = health.sonar_range_m[SONAR_DOWN]
+        if down is not None and down < self.plan.min_clearance_m:
+            return f"down sonar reads {down * 100:.0f} cm"
+        return None
+
+    def _start_hold_without_sonar(self, now):
+        stab = self.stab
+        stab.cancel_buoyancy_force = False
+        stab.buoyancy_feedforward = bool(stab.params["hydro"].get("verified"))
+        stab.target = Target(yaw=stab.attitude.yaw)
+        # Start at the guessed buoyancy: positive floats, so push down that much.
+        self.integral_N = float(stab.params["hydro"]["net_buoyancy_N"])
+        self.target_m = self.height_m = self.measured_at = self.last_hold = None
+        self.velocity_m_s = 0.0
+        self._enter(HOLD, now, f"height hold: going to {self.goal_m:.2f} m above the floor")
+
+    def _read_height(self, now):
+        """Tilt-corrected down sonar height, and its rate, from each new reading."""
+        health = self.health
+        down = health.sonar_range_m[SONAR_DOWN]
+        if down is None:
+            return
+        measured_at = now - health.sonar_age_s[SONAR_DOWN]
+        if self.measured_at is not None and measured_at <= self.measured_at + 1e-6:
+            return
+        roll, pitch, _ = self.stab.attitude.euler
+        height = down * math.cos(roll) * math.cos(pitch)
+        if self.height_m is not None:
+            dt = measured_at - self.measured_at
+            if dt > 0:
+                rate = (height - self.height_m) / dt
+                a = self.VELOCITY_SMOOTHING
+                self.velocity_m_s = (1 - a) * self.velocity_m_s + a * rate
+        self.height_m, self.measured_at = height, measured_at
+
+    def hold_step(self, now, elapsed):
+        if elapsed >= self.plan.hold_seconds:
+            self._enter(DONE, now, "hold complete")
+        dt = 0.0 if self.last_hold is None else min(0.1, now - self.last_hold)
+        self.last_hold = now
+        self._read_height(now)
+        if self.height_m is None:
+            return np.zeros(6)  # level only until the first down reading
+        if self.target_m is None:
+            self.target_m = self.height_m
+        step = self.stab.params["control"]["max_speed_m_s"] * dt
+        self.target_m += max(-step, min(step, self.goal_m - self.target_m))
+        error = self.height_m - self.target_m  # positive: too high
+        # Body Z points down, so a positive force pushes down.
+        push = self.KP_N_PER_M * error + self.KD_N_PER_M_S * self.velocity_m_s + self.integral_N
+        limited = max(-self.max_up, min(self.max_down, push))
+        unwinds = (push > self.max_down and error < 0) or (push < -self.max_up and error > 0)
+        if limited == push or unwinds:
+            # Integrate only while unsaturated, or when it pulls back off the limit.
+            self.integral_N += self.KI_N_PER_M_S * error * dt
+            self.integral_N = max(-self.max_up, min(self.max_down, self.integral_N))
+        self.push_N = limited
+        return np.array([0, 0, limited, 0, 0, 0])
