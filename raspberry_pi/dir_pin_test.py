@@ -7,6 +7,7 @@ Commands:
   l    all direction pins LOW (reverse)
   1-6  toggle one motor's direction pin
   s    spin all six motors at 10% in the directions set
+  o3   spin only motor 3 (any of 1-6) at 10%, the others stopped
   x    stop all motors (PWM 0)
   q    stop and quit
 
@@ -44,9 +45,16 @@ def show(controller, read_levels):
 
 
 def apply(controller, forward, spinning):
-    """Send the directions in `forward`, at SPIN_PERCENT when spinning, else stopped with DIR held."""
+    """Send the directions in `forward`. spinning: False, True for all six, or one motor number."""
     if spinning:
-        controller.set_speeds(tuple(SPIN_PERCENT if f else -SPIN_PERCENT for f in forward))
+        controller.set_speeds(tuple((SPIN_PERCENT if f else -SPIN_PERCENT)
+                                    if spinning is True or spinning == motor + 1 else 0
+                                    for motor, f in enumerate(forward)))
+        if spinning is not True:
+            # Hold the stopped motors' pins too, so only the spinning one differs.
+            for motor, (output, f) in enumerate(zip(controller.outputs, forward)):
+                if motor + 1 != spinning:
+                    output.on() if f else output.off()
         return
     controller.set_speeds((0,) * mc.MOTOR_COUNT)
     # PWM is confirmed zero, so setting DIR cannot move a motor.
@@ -70,7 +78,7 @@ def main(argv=None):
                 show(controller, mc.read_pin_levels)
                 while True:
                     command = input(f"\nh/l = all HIGH/LOW, 1-6 = toggle one, s = spin all at {SPIN_PERCENT}%, "
-                                    "x = stop, q = quit: ").strip().lower()
+                                    "o1-o6 = spin only that motor, x = stop, q = quit: ").strip().lower()
                     if command == "q":
                         break
                     if command == "h":
@@ -81,10 +89,12 @@ def main(argv=None):
                         forward[int(command) - 1] = not forward[int(command) - 1]
                     elif command == "s":
                         spinning = True
+                    elif command in ("o1", "o2", "o3", "o4", "o5", "o6"):
+                        spinning = int(command[1])
                     elif command == "x":
                         spinning = False
                     else:
-                        print("Answer h, l, 1-6, s, x or q.")
+                        print("Answer h, l, 1-6, s, o1-o6, x or q.")
                         continue
                     apply(controller, forward, spinning)
                     if controller.fault is not None:
