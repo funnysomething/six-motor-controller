@@ -52,9 +52,11 @@ def decode(outputs, input_size, frame_size, conf=.4, names=CLASSES):
         # Same order as Ultralytics: upsample the logits, then keep only inside the box.
         mask = cv2.resize(logits[row], (out_w, out_h), interpolation=cv2.INTER_LINEAR) > 0  # sigmoid > 0.5
         box = (float(x0 * sx), float(y0 * sy), float(x1 * sx), float(y1 * sy))
-        crop = np.zeros_like(mask)
-        crop[int(box[1]):int(np.ceil(box[3])), int(box[0]):int(np.ceil(box[2]))] = True
-        mask &= crop
+        top, bottom, left, right = int(box[1]), int(np.ceil(box[3])), int(box[0]), int(np.ceil(box[2]))
+        mask[:top] = False
+        mask[bottom:] = False
+        mask[:, :left] = False
+        mask[:, right:] = False
         if mask.any():
             found.append(Detection(names[cls], float(scores[index]), box, mask))
     return sorted(found, key=lambda d: -d.score)
