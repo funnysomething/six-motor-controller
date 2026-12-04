@@ -4,9 +4,12 @@ Run with the vehicle secured in water, or held with every propeller clear of
 hands and cables. Each Pi motor spins forward, then reverse, at a low speed for
 a few seconds. For each spin, answer which thruster on the diagram ran and which
 way its water jet went. The vehicle is pushed the opposite way to the jet.
+Any question after a spin takes r to spin it again. After each motor you can
+redo it, and at the end any motor can be redone before the map is saved. The
+output file is replaced only when all six motors are identified without problems.
 
-    python3 -m raspberry_pi.stabilization.identify_motors --output vehicle.motors.json
-    python3 -m raspberry_pi.stabilization.identify_motors --verify vehicle.motors.json
+    python3 -m raspberry_pi.stabilization.identify_motors --params vehicle.json --output vehicle.json
+    python3 -m raspberry_pi.stabilization.identify_motors --verify vehicle.json
 
 Thruster labels follow the thruster diagram: T1 starboard and T2 port push
 forward and back, T3 front starboard, T4 front port and T5 aft push up and
@@ -136,24 +139,59 @@ def ask_jet(read=input, again=lambda: None):
                      "? = could not tell ", list(JET) + ["?"], again, read)
 
 
-def identify(spin, read=input, motors=range(1, 7), percent=30):
-    """spin(pi_motor, signed_percent) runs one motor briefly, then stops it."""
-    observations = []
+def observe(spin, m, read=input, percent=30):
+    """One Pi motor: which thruster ran, and its jet each way."""
+    print(f"\nPi motor {m}: forward {percent}%")
+    forward = lambda: spin(m, percent)  # noqa: E731
+    reverse = lambda: spin(m, -percent)  # noqa: E731
+    forward()
+    thruster = ask_thruster(read, forward)
+    if thruster <= 0:
+        return Observation(m, thruster)
+    jet_positive = ask_jet(read, forward)
+    print(f"Pi motor {m}: reverse {percent}%")
+    reverse()
+    jet_negative = ask_jet(read, reverse)
+    return Observation(m, thruster, jet_positive, jet_negative)
+
+
+def describe(obs):
+    if obs.thruster == 0:
+        return f"Pi motor {obs.pi_motor}: no thruster ran"
+    if obs.thruster < 0:
+        return f"Pi motor {obs.pi_motor}: more than one thruster ran"
+    return (f"Pi motor {obs.pi_motor}: T{obs.thruster}, jet {JET_NAMES.get(obs.jet_positive, '?')} on +, "
+            f"{JET_NAMES.get(obs.jet_negative, '?')} on -")
+
+
+def identify(spin, read=input, motors=range(1, 7), percent=30, review=False, thrusters=None):
+    """spin(pi_motor, signed_percent) runs one motor briefly, then stops it.
+
+    With review, each motor's answers can be redone right away, and at the
+    end any motor can be redone before the map is worked out.
+    """
+    observations = {}
     for m in motors:
-        print(f"\nPi motor {m}: forward {percent}%")
-        forward = lambda: spin(m, percent)  # noqa: E731
-        reverse = lambda: spin(m, -percent)  # noqa: E731
-        forward()
-        thruster = ask_thruster(read, forward)
-        if thruster <= 0:
-            observations.append(Observation(m, thruster))
-            continue
-        jet_positive = ask_jet(read, forward)
-        print(f"Pi motor {m}: reverse {percent}%")
-        reverse()
-        jet_negative = ask_jet(read, reverse)
-        observations.append(Observation(m, thruster, jet_positive, jet_negative))
-    return observations
+        while True:
+            observations[m] = observe(spin, m, read, percent)
+            if not review:
+                break
+            print("  " + describe(observations[m]))
+            if ask(f"  Enter = next motor, r = redo Pi motor {m}: ", ["", "r"], read) == "":
+                break
+    while review:
+        print("\nAnswers so far:")
+        for m in motors:
+            print("  " + describe(observations[m]))
+        if thrusters is not None:
+            problems = analyse([observations[m] for m in motors], thrusters).problems
+            print("Problems:\n  " + "\n  ".join(problems) if problems else "No problems found.")
+        answer = ask("Enter = use these, or a Pi motor number to redo it: ",
+                     [""] + [str(m) for m in motors], read)
+        if answer == "":
+            break
+        observations[int(answer)] = observe(spin, int(answer), read, percent)
+    return [observations[m] for m in motors]
 
 
 def verify(spin, params, read=input, percent=30):
@@ -221,11 +259,11 @@ def main(argv=None):
                           "\nWrong: " + ", ".join(failures) + ". Run identification again.")
                     return 1 if failures else 0
                 params = P.load(args.params) if args.params else P.make_params()
-                result = analyse(identify(spin, percent=args.percent), params["thrusters"])
+                result = analyse(identify(spin, percent=args.percent, review=True, thrusters=params["thrusters"]), params["thrusters"])
                 if not result.complete:
                     print("\nNo file written. Problems:\n  " + "\n  ".join(result.problems))
                     return 1
-                P.save(apply_to_params(params, result), args.output)
+                P.save(apply_to_params(params, result), args.output, overwrite=True)
                 print(f"\nWrote {args.output}.")
                 print("  " + ", ".join(f"T{i + 1}=Pi motor {m} ({'+' if p > 0 else '-'})"
                                        for i, (m, p) in enumerate(zip(result.pi_motor, result.polarity))))
