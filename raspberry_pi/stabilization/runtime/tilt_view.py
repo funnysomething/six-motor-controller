@@ -69,13 +69,23 @@ def main(argv=None):
     parser.add_argument("log")
     parser.add_argument("--every", type=float, default=0.5, help="seconds between lines (default 0.5)")
     parser.add_argument("--all", action="store_true", help="include steps outside HOLD")
+    parser.add_argument("--params", default="imu.json",
+                        help="motor map for logs that do not record it (default imu.json)")
     args = parser.parse_args(argv)
     pi_motor = None
+    try:
+        with open(args.params) as handle:
+            pi_motor = json.load(handle)["motor"]["pi_motor"]
+    except (OSError, KeyError, ValueError):
+        pass
     last = None
     with open(args.log) as handle:
         for text in handle:
             record = json.loads(text)
-            pi_motor = record.get("pi_motor") or pi_motor or [1, 2, 3, 4, 5, 6]
+            pi_motor = record.get("pi_motor") or pi_motor
+            if pi_motor is None:
+                print(f"No motor map in the log or in {args.params}; pass --params", file=sys.stderr)
+                return 1
             if not args.all and record["mode"] != "HOLD":
                 continue
             if last is not None and record["t"] - last < args.every:
