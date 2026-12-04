@@ -260,6 +260,12 @@ GENTLE_ATTITUDE_BANDWIDTH = 2.5  # rad/s
 # Tilt mode runs only the vertical thrusters, which needed more than 50% to
 # level the vehicle by hand on 2026-12-04.
 TILT_MAX_PERCENT = 80.0
+# At 80% the gentle gains still asked for under 50%: the tilt error is
+# clipped at max_tilt_rate / bandwidth, 12 deg at 2.5 rad/s. Tilt mode runs at
+# the full-power bandwidth with a 19 deg clip, which reaches about 73% at
+# 20-30 deg of tilt.
+TILT_ATTITUDE_BANDWIDTH = 3.0  # rad/s
+TILT_MAX_TILT_RATE = 1.0  # rad/s
 GENTLE_INTEGRAL_LIMIT_NM = (0.15, 0.15, 0.03)
 
 
@@ -267,10 +273,13 @@ def build_mission(params, args):
     gentle = args.no_sonar or args.mode in ("height", "tilt")
     bandwidth = getattr(args, "attitude_bandwidth", None)
     if bandwidth is None and gentle:
-        bandwidth = GENTLE_ATTITUDE_BANDWIDTH
-    if bandwidth is not None:
+        bandwidth = TILT_ATTITUDE_BANDWIDTH if args.mode == "tilt" else GENTLE_ATTITUDE_BANDWIDTH
+    if bandwidth is not None or args.mode == "tilt":
         params = copy.deepcopy(params)
+    if bandwidth is not None:
         params["control"]["attitude_bandwidth_rad_s"] = bandwidth
+    if args.mode == "tilt":
+        params["control"]["max_tilt_rate_rad_s"] = TILT_MAX_TILT_RATE
     stab = Stabilizer(params)
     if gentle:
         stab.integral_limit_Nm = np.array(GENTLE_INTEGRAL_LIMIT_NM)
@@ -341,7 +350,8 @@ def main(argv=None):
                              "(default hydro.net_buoyancy_N); the PID integral then learns the real value")
     parser.add_argument("--attitude-bandwidth", type=float,
                         help="attitude loop speed in rad/s; the tilt gain grows with its square "
-                             f"(default {GENTLE_ATTITUDE_BANDWIDTH} with --no-sonar or --mode height, else the params value)")
+                             f"(default {TILT_ATTITUDE_BANDWIDTH} in tilt mode, {GENTLE_ATTITUDE_BANDWIDTH} with --no-sonar "
+                             "or --mode height, else the params value)")
     parser.add_argument("--max-percent", type=float,
                         help=f"PWM cap for every motor in this run, 10-100 (default {TILT_MAX_PERCENT:.0f} in tilt mode, "
                              "else motor.max_percent from the parameters)")
