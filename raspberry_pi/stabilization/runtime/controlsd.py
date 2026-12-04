@@ -257,6 +257,9 @@ MAX_PUSH_UP_N = 1.4
 # vehicle in the 2026-12-04 tilt run. 2.5 rad/s gives about 70% of the
 # full-power tilt gain.
 GENTLE_ATTITUDE_BANDWIDTH = 2.5  # rad/s
+# Tilt mode runs only the vertical thrusters, which needed more than 50% to
+# level the vehicle by hand on 2026-12-04.
+TILT_MAX_PERCENT = 80.0
 GENTLE_INTEGRAL_LIMIT_NM = (0.15, 0.15, 0.03)
 
 
@@ -339,6 +342,9 @@ def main(argv=None):
     parser.add_argument("--attitude-bandwidth", type=float,
                         help="attitude loop speed in rad/s; the tilt gain grows with its square "
                              f"(default {GENTLE_ATTITUDE_BANDWIDTH} with --no-sonar or --mode height, else the params value)")
+    parser.add_argument("--max-percent", type=float,
+                        help=f"PWM cap for every motor in this run, 10-100 (default {TILT_MAX_PERCENT:.0f} in tilt mode, "
+                             "else motor.max_percent from the parameters)")
     parser.add_argument("--live", action="store_true",
                         help="also print roll, pitch and each vertical thruster's direction every 0.5 s "
                              "in HOLD; the log has them either way")
@@ -347,6 +353,8 @@ def main(argv=None):
     parser.add_argument("--pwm-map", help="ESP32 PWM channels for Pi motors 1-6, as in motor_control.py")
     parser.add_argument("--realtime", action="store_true", help="SCHED_FIFO priority (needs root or CAP_SYS_NICE)")
     args = parser.parse_args(argv)
+    if args.max_percent is not None and not 10 <= args.max_percent <= 100:
+        parser.error("--max-percent must be 10-100")
     if args.allow_unverified and not args.dry_run:
         parser.error("--allow-unverified needs --dry-run: do not drive thrusters on estimates")
     if args.mode == "dive" and not args.dive_output:
@@ -370,6 +378,13 @@ def main(argv=None):
         parser.error(f"--push-down must be between 0 and {MAX_PUSH_DOWN_N} N")
 
     params = P.load(args.params)
+    max_percent = args.max_percent
+    if max_percent is None and args.mode == "tilt":
+        max_percent = TILT_MAX_PERCENT
+    if max_percent is not None:
+        # One cap for the planner and the output layer, for this run only.
+        params["motor"]["max_percent"] = max_percent
+        print(f"Motor cap {max_percent:.0f}% PWM for this run")
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
