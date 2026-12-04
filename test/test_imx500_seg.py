@@ -83,6 +83,48 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual((found, tracked, hoop.state), ([], [], 'unknown'))
 
 
+class HoopWorkerTests(unittest.TestCase):
+    """The hoop process gives the same states as the inline tracker on the same frames."""
+
+    def frames(self):
+        from raspberry_pi.underwater_vision.hoop import Camera, HoopPose
+        from raspberry_pi.underwater_vision.segmentation import Detection
+        from scripts.vision.hoop_labels import hoop_masks
+        from scripts.vision.hoop_synthetic import render
+        camera = Camera(490, 490, 320, 240, (640, 480))
+        for k in range(5):
+            pose = HoopPose((.03 + .004 * k, -.02, .6 - .004 * k), 25. - k, 5.)
+            masks = hoop_masks(pose, .11, camera) if k in (0, 3) else {}
+            found = [Detection(name, .9, (0., 0., 1., 1.), mask) for name, mask in masks.items()]
+            yield k * .1, render(pose, camera, rng=np.random.default_rng(4)), found
+
+    def test_matches_inline_tracker(self):
+        from raspberry_pi.underwater_vision.hoop import Camera, HoopModel
+        from raspberry_pi.underwater_vision.hoop_tracker import HoopTracker
+        tracker = HoopTracker(Camera(490, 490, 320, 240, (640, 480)), HoopModel())
+        worker = imx500_seg.HoopWorker((640, 480), 980.)
+        try:
+            for t, image, found in self.frames():
+                expected = imx500_seg.update_hoop(
+                    tracker, image, t, imx500_seg.hoop_regions(found, (480, 640)) if tracker.pose is None else None)
+                timing = {}
+                self.assertTrue(worker.submit(image, found, t, timing))
+                self.assertFalse(worker.submit(image, found, t, timing))  # one frame in flight
+                self.assertTrue(worker.collect(timing, wait=True))
+                self.assertIn('hoop_ms', timing)
+                got = worker.state
+                self.assertEqual((worker.frame_t, got.state, got.phase), (t, expected.state, expected.phase))
+                self.assertEqual(worker.searching, tracker.pose is None)
+                if expected.fit is None:
+                    self.assertIsNone(got.fit)
+                else:
+                    self.assertTrue(np.array_equal(got.fit.pose.vector(), expected.fit.pose.vector()))
+            self.assertEqual(got.state, 'confirmed')
+        finally:
+            worker.close()
+        self.assertFalse(worker.process.is_alive())
+
+
 class FakeCameraTests(unittest.TestCase):
     """The camera loop against stand-ins for Picamera2 and IMX500 (the real ones exist only on the Pi)."""
 
@@ -153,14 +195,14 @@ class FakeCameraTests(unittest.TestCase):
         picamera2.devices = devices
         return {'picamera2': picamera2, 'picamera2.devices': devices}
 
-    def run_fake(self, scaler_crop, frames=5):
+    def run_fake(self, scaler_crop, frames=5, extra=()):
         import json
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'network.rpk').touch()
             args = imx500_seg.parse_args(['--model', str(root / 'network.rpk'), '--log', str(root / 'run.jsonl'),
-                                          '--seconds', '30', '--video', str(root / 'run.mp4')])
+                                          '--seconds', '30', '--video', str(root / 'run.mp4'), *extra])
             with patch.dict('sys.modules', self.fake_modules(scaler_crop, frames)):
                 try:
                     code = imx500_seg.run(args)
@@ -180,6 +222,23 @@ class FakeCameraTests(unittest.TestCase):
         self.assertEqual(frames[-1]['detections'][0]['box_px'], [750., 300., 950., 500.])
         self.assertEqual(frames[-1]['schema_version'], 3)
         self.assertTrue(video)
+
+    def test_timings_and_hoop_process(self):
+        for extra in ((), ('--hoop',), ('--hoop', '--hoop-inline')):
+            with self.subTest(extra=extra):
+                code, lines, _ = self.run_fake((0, 0, 4056, 3040), frames=4, extra=extra)
+                frames = lines[1:]
+                self.assertEqual(len(frames), 4)
+                for key in ('meta_ms', 'copy_ms', 'parse_ms', 'decode_ms', 'statue_ms'):
+                    self.assertIn(key, frames[-1]['timing_ms'])
+                hoop_keys = set().union(*(f['timing_ms'] for f in frames)) & {'hoop_ms', 'hoop_send_ms'}
+                if not extra:
+                    self.assertEqual(hoop_keys, set())
+                elif '--hoop-inline' in extra:
+                    self.assertEqual(hoop_keys, {'hoop_ms'})
+                    self.assertNotIn('frame_t', frames[-1]['hoop'])
+                else:
+                    self.assertIn('hoop_send_ms', hoop_keys)
 
     def test_cropped_view_stops_before_tracking(self):
         with self.assertRaises(RuntimeError):

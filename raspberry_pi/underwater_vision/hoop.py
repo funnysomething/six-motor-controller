@@ -37,7 +37,10 @@ class Camera:
                                      np.array([[self.fx, 0, self.cx], [0, self.fy, self.cy], [0, 0, 1]]),
                                      np.array(self.dist))[0].reshape(-1, 2)
         z = np.maximum(points[:, 2], 1e-3)
-        return np.column_stack((self.fx * points[:, 0] / z + self.cx, self.fy * points[:, 1] / z + self.cy))
+        out = np.empty((len(points), 2))
+        out[:, 0] = self.fx * points[:, 0] / z + self.cx
+        out[:, 1] = self.fy * points[:, 1] / z + self.cy
+        return out
 
 
 @dataclass(frozen=True)
@@ -126,14 +129,79 @@ class HoopFit:
     reasons: list = field(default_factory=list)
 
 
+_COS, _SIN = np.cos(ANGLES)[:, None], np.sin(ANGLES)[:, None]
+
+
 def rims(vector, model):
-    """Near and far rim points, each 64x3, as a function of the pose vector."""
-    n = HoopPose.from_vector(vector).axis
-    u = np.cross([0., 1., 0.], n)
-    u /= max(np.linalg.norm(u), 1e-9)
-    v = np.cross(n, u)
-    ring = model.radius * (np.cos(ANGLES)[:, None] * u + np.sin(ANGLES)[:, None] * v)
+    """Near and far rim points, each 64x3, as a function of the pose vector.
+
+    Called thousands of times per acquisition, so the 3-vector algebra is done on Python floats with the same
+    operations, in the same order, as HoopPose.axis and np.cross: results are bit-identical, without NumPy's
+    per-call overhead on tiny arrays.
+    """
+    a, b = math.radians(math.degrees(float(vector[3]))), math.radians(math.degrees(float(vector[4])))
+    n0, n1, n2 = math.sin(a) * math.cos(b), -math.sin(b), math.cos(a) * math.cos(b)
+    # np.cross([0, 1, 0], n), term by term
+    u0, u1, u2 = 1. * n2 - 0. * n1, 0. * n0 - 0. * n2, 0. * n1 - 1. * n0
+    norm = max(math.sqrt(u0 * u0 + u1 * u1 + u2 * u2), 1e-9)  # equals np.linalg.norm here, bit for bit
+    u0, u1, u2 = u0 / norm, u1 / norm, u2 / norm
+    v0, v1, v2 = n1 * u2 - n2 * u1, n2 * u0 - n0 * u2, n0 * u1 - n1 * u0  # np.cross(n, u)
+    n, u, v = np.array((n0, n1, n2)), np.array((u0, u1, u2)), np.array((v0, v1, v2))
+    ring = model.radius * (_COS * u + _SIN * v)
     return [vector[:3] + s * model.depth / 2 * n + ring for s in (-1, 1)]
+
+
+def _rims_many(vectors, model):
+    """rims for several pose vectors at once, shape (k, 2, 64, 3); each [i] equals rims(vectors[i], model)."""
+    k = len(vectors)
+    axes, sides, ups = (np.empty((k, 3)) for _ in range(3))
+    for i, vector in enumerate(vectors):
+        a, b = math.radians(math.degrees(float(vector[3]))), math.radians(math.degrees(float(vector[4])))
+        n0, n1, n2 = math.sin(a) * math.cos(b), -math.sin(b), math.cos(a) * math.cos(b)
+        u0, u1, u2 = 1. * n2 - 0. * n1, 0. * n0 - 0. * n2, 0. * n1 - 1. * n0
+        norm = max(math.sqrt(u0 * u0 + u1 * u1 + u2 * u2), 1e-9)
+        u0, u1, u2 = u0 / norm, u1 / norm, u2 / norm
+        axes[i], sides[i] = (n0, n1, n2), (u0, u1, u2)
+        ups[i] = (n1 * u2 - n2 * u1, n2 * u0 - n0 * u2, n0 * u1 - n1 * u0)
+    centers = np.array([v[:3] for v in vectors], float).reshape(k, 3)
+    ring = model.radius * (_COS[None] * sides[:, None, :] + _SIN[None] * ups[:, None, :])
+    return np.stack([centers[:, None, :] + (s * model.depth / 2 * axes)[:, None, :] + ring for s in (-1, 1)], 1)
+
+
+def _rim_jacobian(vector, base, normal, camera, model):
+    """d(normal distance)/d(pose) for every rim sample, by forward differences of 1e-4."""
+    jac = np.empty((len(base), 5))
+    steps = [np.zeros(5) for _ in range(5)]
+    for i in range(5):
+        steps[i][i] = 1e-4
+    if camera.dist:
+        for i in range(5):
+            moved = np.concatenate([camera.project(p) for p in rims(vector + steps[i], model)])
+            jac[:, i] = ((moved - base) * normal).sum(1) / 1e-4
+        return jac
+    # The pinhole projection is elementwise, so projecting all five perturbed poses at once is exact.
+    moved = camera.project(_rims_many([vector + step for step in steps], model).reshape(-1, 3)).reshape(5, -1, 2)
+    for i in range(5):
+        jac[:, i] = ((moved[i] - base) * normal).sum(1) / 1e-4
+    return jac
+
+
+def _measure_rims(gradient, vector, camera, model, search, config):
+    """measure() on both rims in one call: (found, distance, expected, curve, normal), near rim first.
+
+    measure works row by row, so one call on the two rims stacked equals two calls concatenated.
+    """
+    curves, normals, visibles = [], [], []
+    for k, points in enumerate(rims(vector, model)):
+        curve = camera.project(points)
+        visible = points[:, 2] > .02
+        if k:
+            visible &= far_rim_visible(points, vector, model)
+        curves.append(curve)
+        normals.append(_normals(curve))
+        visibles.append(visible)
+    curve, normal, visible = np.concatenate(curves), np.concatenate(normals), np.concatenate(visibles)
+    return (*measure(gradient, curve, normal, visible, search, config), curve, normal)
 
 
 def far_rim_visible(points, vector, model):
@@ -151,9 +219,24 @@ def far_rim_visible(points, vector, model):
 
 
 def _normals(curve):
-    tangent = np.roll(curve, -1, 0) - np.roll(curve, 1, 0)
-    normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
-    return normal / np.maximum(np.linalg.norm(normal, axis=1), 1e-9)[:, None]
+    tangent = np.empty_like(curve)  # np.roll(curve, -1, 0) - np.roll(curve, 1, 0)
+    tangent[1:-1] = curve[2:] - curve[:-2]
+    tangent[0] = curve[1] - curve[-1]
+    tangent[-1] = curve[0] - curve[-2]
+    normal = np.empty_like(tangent)
+    normal[:, 0], normal[:, 1] = -tangent[:, 1], tangent[:, 0]
+    nx, ny = normal[:, 0], normal[:, 1]
+    return normal / np.maximum(np.sqrt(nx * nx + ny * ny), 1e-9)[:, None]  # np.linalg.norm(normal, axis=1)
+
+
+_WINDOWS = {}
+
+
+def _window(search):
+    if search not in _WINDOWS:
+        offsets = np.arange(-search, search + 1)
+        _WINDOWS[search] = np.exp(-(offsets / search) ** 2)
+    return _WINDOWS[search]
 
 
 def measure(gradient, curve, normal, visible, search, config):
@@ -167,7 +250,7 @@ def measure(gradient, curve, normal, visible, search, config):
     gxs = cv2.remap(gx, x, y, cv2.INTER_LINEAR)
     gys = cv2.remap(gy, x, y, cv2.INTER_LINEAR)
     strength = np.abs(gxs * normal[:, None, 0] + gys * normal[:, None, 1]) * inside
-    score = strength * np.exp(-(offsets / search) ** 2)
+    score = strength * _window(search)
     score[:, [0, -1]] = 0  # a maximum on the window end is not a measured edge
     best = score.argmax(1)
     rows = np.arange(len(curve))
@@ -200,27 +283,11 @@ def _refine(gradient, vector, camera, model, config):
     last = None
     for search in config.search_px:
         for _ in range(3):
-            data = []
-            for k, points in enumerate(rims(vector, model)):
-                curve = camera.project(points)
-                normal = _normals(curve)
-                visible = points[:, 2] > .02
-                if k:
-                    visible &= far_rim_visible(points, vector, model)
-                found, distance, expected = measure(gradient, curve, normal, visible, search, config)
-                data.append((found, distance, expected, curve, normal))
-            found = np.concatenate([d[0] for d in data])
+            data = _measure_rims(gradient, vector, camera, model, search, config)
+            found, distance, _, base, normal = data
             if found.sum() < config.min_visible:
                 return None
-            distance = np.concatenate([d[1] for d in data])
-            normal = np.concatenate([d[4] for d in data])
-            base = np.concatenate([d[3] for d in data])
-            jac = np.empty((len(base), 5))
-            for i in range(5):
-                step = np.zeros(5)
-                step[i] = 1e-4
-                moved = np.concatenate([camera.project(p) for p in rims(vector + step, model)])
-                jac[:, i] = ((moved - base) * normal).sum(1) / 1e-4
+            jac = _rim_jacobian(vector, base, normal, camera, model)
             j, r = jac[found], distance[found]
             scale = max(config.huber_px, 1.5 * np.median(np.abs(r)) if search > 12 else 0)
             weight = 1 / np.maximum(1, np.abs(r) / scale)
@@ -237,31 +304,14 @@ def _refine(gradient, vector, camera, model, config):
                 return None
             last = data
     # Re-measure at the final pose so the residual describes what is returned.
-    data = []
-    for k, points in enumerate(rims(vector, model)):
-        curve = camera.project(points)
-        normal = _normals(curve)
-        visible = points[:, 2] > .02
-        if k:
-            visible &= far_rim_visible(points, vector, model)
-        data.append((*measure(gradient, curve, normal, visible, config.search_px[-1], config), curve, normal))
-    distance = np.concatenate([d[1] for d in data])
-    found = np.concatenate([d[0] for d in data])
-    expected = np.concatenate([d[2] for d in data])
+    found, distance, expected, base, normal = _measure_rims(gradient, vector, camera, model, config.search_px[-1], config)
     inlier = found & (np.abs(distance) <= config.inlier_px)
     if inlier.sum() < config.min_visible or last is None:
         return None
     # Missing and far samples cost as much as the inlier limit, so a pose cannot win by explaining less.
     cost = float(np.where(inlier, np.abs(distance), config.inlier_px)[expected].mean())
     rms = float(np.sqrt((distance[inlier] ** 2).mean()))
-    base = np.concatenate([d[3] for d in data])
-    normal = np.concatenate([d[4] for d in data])
-    jac = np.empty((len(base), 5))
-    for i in range(5):
-        step = np.zeros(5)
-        step[i] = 1e-4
-        jac[:, i] = ((np.concatenate([camera.project(p) for p in rims(vector + step, model)]) - base) * normal).sum(1) / 1e-4
-    j = jac[inlier]
+    j = _rim_jacobian(vector, base, normal, camera, model)[inlier]
     # Neighbouring samples share blur and bias: count one independent sample per four.
     covariance = np.linalg.pinv(j.T @ j) * max(rms, .5) ** 2 * 4
     rim = [slice(0, 64), slice(64, 128)]
@@ -282,24 +332,37 @@ def starts_around(pose):
 
 def band_evidence(image, gradient, vector, camera, model):
     """Does the area between the rims look like plain paper? Colour is never required to be white."""
-    masks, ratios = [], []
+    # Work in the rims' bounding box (with a margin wider than the erosion) rather than the whole frame:
+    # integer polygons rasterise the same after a shift, and every per-pixel step is local, so the band and
+    # the three numbers are exactly those of the whole-frame version.
+    curves, ratios = [], []
     for points in rims(vector, model):
         curve = camera.project(points)
-        mask = np.zeros(image.shape[:2], np.uint8)
-        cv2.fillPoly(mask, [np.round(curve).astype(np.int32)], 1)
-        masks.append(mask)
+        curves.append(np.round(curve).astype(np.int32))
         axes = cv2.fitEllipse(curve.astype(np.float32))[1]
         ratios.append(min(axes) / max(max(axes), 1e-6))
-    band = cv2.erode(masks[0] ^ masks[1], np.ones((9, 9), np.uint8)).astype(bool)
-    area = band.sum() / band.size
+    h, w = image.shape[:2]
+    corners = np.concatenate(curves)
+    x0, y0 = (min(max(int(v) - 8, 0), size) for v, size in zip(corners.min(0), (w, h)))
+    x1, y1 = (int(v) + 9 for v in corners.max(0))
+    x1, y1 = min(max(x1, x0), w), min(max(y1, y0), h)
+    masks = []
+    for curve in curves:
+        mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        if mask.size:
+            cv2.fillPoly(mask, [curve - np.array([x0, y0], np.int32)], 1)
+        masks.append(mask)
+    band = cv2.erode(masks[0] ^ masks[1], np.ones((9, 9), np.uint8)).astype(bool) if masks[0].size else masks[0] > 0
+    area = band.sum() / (h * w)
     if not band.any():
         return min(ratios), 0., 0., 0.
     if image.ndim == 2:
         neutral = 1.
     else:
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[band]
+        hsv = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)[band]
         neutral = float(((hsv[:, 1] <= 75) & (hsv[:, 2] >= 70) & (hsv[:, 2] <= 248)).mean())
-    return min(ratios), neutral, float((np.hypot(*gradient)[band] < 2).mean()), float(area)
+    gx, gy = (g[y0:y1, x0:x1][band] for g in gradient)
+    return min(ratios), neutral, float((np.hypot(gx, gy) < 2).mean()), float(area)
 
 
 def fit_hoop(image, start, camera, model=HoopModel(), config=FitConfig(), acquire=True):
