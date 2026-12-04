@@ -283,10 +283,10 @@ class HeightHold(Supervisor):
     The height target starts where the vehicle is at the first sonar fix and
     moves to the goal at control.max_speed_m_s.
 
-    Aborts, all thrusters off, so the vehicle floats up: tilt past 30 deg, no
+    Aborts, all thrusters off, so the vehicle floats up: no
     down sonar reading for 2 s once it has had one (or no fix within 5 s of
-    starting the hold), the down sonar under 10 cm, the IMU or ESP32 link
-    failing, or a tilt the thrusters cannot correct.
+    starting the hold), the down sonar under 10 cm, or the IMU or ESP32 link
+    failing. controlsd turns off the tilt and stall aborts for this mode.
     """
 
     # Vertical loop for about 5 kg effective mass, bandwidth near 0.7 rad/s.

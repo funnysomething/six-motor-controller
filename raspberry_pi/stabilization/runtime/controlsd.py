@@ -220,10 +220,11 @@ def build_mission(params, args):
     plan = RunPlan(hold_height_m=args.hold_height, hold_seconds=args.hold_seconds,
                    start_delay_s=args.start_delay, use_sonar=not args.no_sonar,
                    push_down_N=args.push_down - args.push_up)
-    if args.no_sonar:
-        # The no-sonar hold is a hand and bench test: tilting it past 30 deg is
-        # part of the test, so tilt does not abort it.
+    if args.no_sonar or args.mode == "height":
+        # Tilt never aborts these modes: not past 30 deg, and not the stall
+        # check (a tilt held 5 s). The thrusters keep working to level it.
         plan.max_tilt_rad = math.inf
+        plan.stall_s = math.inf
     if args.mode == "bench":
         return BenchTest(stab, plan)
     if args.mode == "height":
