@@ -550,6 +550,12 @@ On the Pi on 2026-12-04, a 12 degree nose-up tilt gave T3 and T4 0.05 N each pus
 
 **Attitude gains at the 50% cap.** With `--no-sonar`, `--mode tilt` and `--mode height`, the attitude loop runs at 2.5 rad/s instead of 3, about 70% of the tilt gain, and its integral adds at most 0.15 Nm in roll and pitch. The full gains held the thrusters at the cap from a few degrees of tilt. 1.5 rad/s, tried first, left them at 23 to 42% and too weak to level the vehicle. `--attitude-bandwidth` sets another value; the tilt gain grows with its square. A vehicle that still sits several degrees off level with the thrusters near the cap is out of trim: move ballast until it floats level.
 
+**Stabilization window with live thrust factors.** On the Pi's desktop:
+
+    python3 -m raspberry_pi.stabilization.runtime.stab_gui
+
+It starts controlsd in tilt mode with `imu.json`, logging every step to `logs/`, and shows the mode, roll, pitch and heading, and for each thruster its thrust factor, the force asked for and the percent sent. Arm starts a run, Abort turns the thrusters off, Restart starts controlsd again with the current factors (a run cannot be armed again after an abort), and Quit stops everything. Each slider sets that thruster's `motor.water_scale` from 0.2 to 2.0 as soon as you let go, while the PID loop runs. A lower factor tells the controller the thruster is weaker, so it sends it more PWM. Save thrust factors writes them to `imu.json` and `motors.json`, keeping `*.before-scale-gui` backups. `--mode height --no-sonar --buoyancy -0.6` and other controlsd options pass through. `--connect <pi-address>` attaches to a controlsd already running on the Pi instead. Over the command port, `scale N V` does the same as a slider: `scale 4 0.7` sets T4 to 0.7.
+
 **A weak thruster.** `motor.water_scale` in the parameters file lists each thruster's thrust relative to the estimate, T1 to T6. The controller divides the force it wants by that value, so a lower value sends that thruster more PWM. On 2026-12-04 T4 pushed less than T3, so T4 is set to 0.75 in `motors.json` and `imu.json` on the Pi. If T4 still looks weaker, lower it further; if it looks stronger, raise it.
 
 ### 8.2 Simulation results

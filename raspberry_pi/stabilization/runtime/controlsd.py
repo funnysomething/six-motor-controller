@@ -119,12 +119,24 @@ class Runtime:
     # Control step -------------------------------------------------------------
 
     def handle_command(self, command, now):
+        if command.startswith("scale "):
+            _, thruster, value = command.split()
+            self.set_water_scale(int(thruster), float(value))
+            return
         if command == "arm":
             self.pressure_baseline = self.pressure
             self.mission.arm(now)
         elif command in ("abort", "stop"):
             self.mission.abort(now, "operator " + command)
             self.stop_requested = command == "stop"
+
+    def set_water_scale(self, thruster, value):
+        """Change thruster T`thruster`'s thrust factor while running."""
+        index = thruster - 1
+        self.params["motor"]["water_scale"][index] = value
+        self.stab.maps[index].water_scale = value
+        self.stab._rebuild_allocator()
+        print(f"T{thruster} thrust factor set to {value}", flush=True)
 
     def step_control(self, now):
         if now >= self.next_pressure:
@@ -175,7 +187,8 @@ class Runtime:
                       else [round(float(v), 3) for v in info.forces]),
             thruster_sent_pct=self._thruster_percents(),
             dir_high=[int(bool(out.value)) for out in getattr(self.output, "outputs", ())] or None,
-            pi_motor=list(self.params["motor"]["pi_motor"]))
+            pi_motor=list(self.params["motor"]["pi_motor"]),
+            water_scale=list(self.params["motor"]["water_scale"]))
         if self.live_print_every is not None and mission.mode == "HOLD" and now >= self.next_live_print:
             self.next_live_print = now + self.live_print_every
             print(tilt_view.line(snapshot, snapshot["pi_motor"]), flush=True)

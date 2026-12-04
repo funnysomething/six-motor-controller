@@ -6,6 +6,8 @@ A plain TCP line protocol, so `nc <pi-address> 5005` works as a client:
     arm [token]       start the run: 5 s delay, surface calibration, descent, hold
     abort [token]     stop thrusters now; the vehicle floats up
     stop [token]      abort, then exit the program
+    scale N V [token] set thruster TN's thrust factor (motor.water_scale) to V,
+                      0.2-2.0, while it runs; lower V sends that thruster more PWM
 
 Underwater the link drops. Nothing in the control loop waits for it.
 """
@@ -52,8 +54,21 @@ class CommandServer:
         command, args = words[0].lower(), words[1:]
         if command == "status":
             return json.dumps(self.status_fn())
+        if command == "scale":
+            if len(args) < 2:
+                return "error: scale N V, for thruster TN (1-6) and factor V (0.2-2.0)"
+            try:
+                thruster, value = int(args[0]), float(args[1])
+            except ValueError:
+                return "error: scale N V needs a whole number and a number"
+            if not 1 <= thruster <= 6 or not 0.2 <= value <= 2.0:
+                return "error: thruster 1-6, factor 0.2-2.0"
+            if self.token is not None and args[2:3] != [self.token]:
+                return "error: wrong or missing token"
+            self.commands.put(f"scale {thruster} {value}")
+            return f"ok: scale T{thruster} {value}"
         if command not in ("arm", "abort", "stop"):
-            return "error: commands are status, arm, abort, stop"
+            return "error: commands are status, arm, abort, stop, scale"
         if self.token is not None and args[:1] != [self.token] and command == "arm":
             return "error: wrong or missing token"
         # Abort and stop never need a token: stopping must always work.
