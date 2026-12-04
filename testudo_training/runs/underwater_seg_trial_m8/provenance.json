@@ -1,0 +1,8 @@
+{
+  "data": "/private/tmp/claude-501/-Users-chris-Documents-PlatformIO-Projects-six-motor-controller--claude-worktrees-underwater-cv-redesign-98a088/af41b4cc-fae1-4b87-b76e-a7c8fa4109be/scratchpad/trial/data.yaml",
+  "trial_only": true,
+  "weights": "yolo11n.pt",
+  "epochs": 150,
+  "imgsz": 640,
+  "mask_maps": 8
+}

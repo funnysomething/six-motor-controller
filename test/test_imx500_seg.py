@@ -10,15 +10,15 @@ from raspberry_pi import imx500_seg
 from raspberry_pi.underwater_vision.segmentation import CLASSES, decode, largest_hoop
 
 
-def outputs(*objects, input_size=(640, 480)):
+def outputs(*objects, input_size=(640, 480), mask_maps=32):
     """Fake network outputs. Prototype 0 is +1 everywhere; a coefficient of 1 fills the box, -1 empties it."""
     w, h = input_size
-    protos = np.zeros((32, h // 4, w // 4), np.float32)
+    protos = np.zeros((mask_maps, h // 4, w // 4), np.float32)
     protos[0] = 1
     boxes = np.array([o[0] for o in objects] or np.zeros((0, 4)), np.float32)
     scores = np.array([o[1] for o in objects], np.float32)
     classes = np.array([o[2] for o in objects], np.float32)
-    coefficients = np.zeros((len(objects), 32), np.float32)
+    coefficients = np.zeros((len(objects), mask_maps), np.float32)
     coefficients[:, 0] = [o[3] if len(o) > 3 else 1 for o in objects]
     return [boxes[None], scores[None], classes[None], coefficients[None], protos[None]]
 
@@ -31,6 +31,13 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(found[0].box, (128., 96., 640., 480.))
         ys, xs = np.nonzero(found[0].mask)
         self.assertEqual((xs.min(), ys.min(), xs.max(), ys.max()), (128, 96, 639, 479))
+
+    def test_eight_mask_maps_decode_the_same(self):
+        objects = (((64, 48, 320, 240), .9, 0), ((300, 200, 600, 460), .7, 3))
+        a = decode(outputs(*objects), (640, 480), (1280, 960))
+        b = decode(outputs(*objects, mask_maps=8), (640, 480), (1280, 960))
+        self.assertEqual([(d.name, d.box) for d in a], [(d.name, d.box) for d in b])
+        self.assertTrue(all(np.array_equal(x.mask, y.mask) for x, y in zip(a, b)))
 
     def test_threshold_order_negative_mask_and_bad_class(self):
         found = decode(outputs(((0, 0, 100, 100), .3, 1), ((0, 0, 100, 100), .8, 3), ((0, 0, 100, 100), .7, 2),
