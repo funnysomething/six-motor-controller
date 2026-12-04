@@ -510,3 +510,70 @@ class TiltHold(Supervisor):
         stab.control_yaw = False
         stab.target = Target(yaw=stab.attitude.yaw, hold_yaw=False)
         self._enter(HOLD, now, "tilt hold on T3, T4, T5: roll and pitch only, no height or heading")
+
+
+RUN = "RUN"
+
+
+class ManualRun:
+    """Run each thruster at a set percent for a set time, then stop. No control loop.
+
+    Percents are in thruster order T1-T6. Positive is each thruster's positive
+    force: T1 and T2 push forward, T3, T4 and T5 lift the vehicle (water
+    blown down), T6 pushes to starboard. Polarity and the motor map are
+    applied here, so the same number means the same push on every thruster.
+    Arm runs the set percents for run_seconds after the start delay; it can be
+    armed again after DONE or ABORT. Set percents and run_seconds change at
+    any time, also during a run. At most control.max_active_thrusters run: the
+    largest setpoints win. Aborts on a stale IMU or a failed ESP32 link.
+    """
+
+    def __init__(self, stabilizer, plan=None, run_seconds=5.0):
+        self.stab = stabilizer
+        self.plan = plan or RunPlan()
+        self.run_seconds = run_seconds
+        self.setpoints = [0.0] * 6
+        self.mode = DISARMED
+        self.mode_since = 0.0
+        self.reason = ""
+        self.last_info = None
+
+    def _enter(self, mode, now, reason=""):
+        self.mode, self.mode_since, self.reason = mode, now, reason
+
+    def arm(self, now):
+        if self.mode in (DISARMED, DONE, ABORT):
+            self._enter(START_DELAY, now, f"running {self.setpoints} % for {self.run_seconds:g} s")
+
+    def abort(self, now, reason):
+        if self.mode != ABORT:
+            self._enter(ABORT, now, reason)
+
+    def record_imu(self, gyro_rad_s, accel_g):
+        pass
+
+    def set_percent(self, thruster, percent):
+        limit = self.stab.params["motor"]["max_percent"]
+        self.setpoints[thruster - 1] = max(-limit, min(limit, float(percent)))
+
+    def _motor_percents(self):
+        """Setpoints with each thruster's direction convention and polarity applied."""
+        out = []
+        for value, thrust_map in zip(self.setpoints, self.stab.maps):
+            sign = 1 if value > 0 else -1
+            out.append(abs(value) * sign * thrust_map.forward_sign * thrust_map.polarity if value else 0.0)
+        return out
+
+    def step(self, now, health):
+        if self.mode in (START_DELAY, RUN):
+            if health.imu_age_s > self.plan.imu_timeout_s:
+                self.abort(now, f"IMU sample {health.imu_age_s * 1000:.0f} ms old")
+            elif not health.link_ok:
+                self.abort(now, "ESP32 link failed")
+        if self.mode == START_DELAY and now - self.mode_since >= self.plan.start_delay_s:
+            self._enter(RUN, now, f"running for {self.run_seconds:g} s")
+        if self.mode == RUN and now - self.mode_since >= self.run_seconds:
+            self._enter(DONE, now, "run complete")
+        self.stab.idle(now)
+        # The same limit on running thrusters as the control loop.
+        return self.stab._limit_active(self._motor_percents()) if self.mode == RUN else [0.0] * 6

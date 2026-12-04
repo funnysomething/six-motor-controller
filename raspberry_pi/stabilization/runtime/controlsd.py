@@ -26,7 +26,7 @@ from ..calibration.imu import ImuCorrection
 from ..control import Stabilizer
 from ..estimation import SONAR_DOWN
 from ..supervisor import (ABORT, DISARMED, DONE, BenchTest, Health, HeightHold, ImuHeightHold, RunPlan,
-                          Supervisor, TiltHold)
+                          ManualRun, Supervisor, TiltHold)
 from . import tilt_view
 from .command_server import CommandServer
 
@@ -119,6 +119,13 @@ class Runtime:
     # Control step -------------------------------------------------------------
 
     def handle_command(self, command, now):
+        if command.startswith("set ") and hasattr(self.mission, "set_percent"):
+            _, thruster, value = command.split()
+            self.mission.set_percent(int(thruster), float(value))
+            return
+        if command.startswith("seconds ") and hasattr(self.mission, "run_seconds"):
+            self.mission.run_seconds = float(command.split()[1])
+            return
         if command.startswith("scale "):
             _, thruster, value = command.split()
             self.set_water_scale(int(thruster), float(value))
@@ -188,7 +195,10 @@ class Runtime:
             thruster_sent_pct=self._thruster_percents(),
             dir_high=[int(bool(out.value)) for out in getattr(self.output, "outputs", ())] or None,
             pi_motor=list(self.params["motor"]["pi_motor"]),
-            water_scale=list(self.params["motor"]["water_scale"]))
+            water_scale=list(self.params["motor"]["water_scale"]),
+            max_percent=self.stab.params["motor"]["max_percent"])
+        if hasattr(mission, "setpoints"):
+            snapshot.update(manual_pct=list(mission.setpoints), run_seconds=mission.run_seconds)
         if self.live_print_every is not None and mission.mode == "HOLD" and now >= self.next_live_print:
             self.next_live_print = now + self.live_print_every
             print(tilt_view.line(snapshot, snapshot["pi_motor"]), flush=True)
@@ -295,6 +305,8 @@ def build_mission(params, args):
         plan.surface_cal_s = args.still_seconds
     elif args.mode != "dive":
         plan.surface_cal_s = 5.0
+    if args.mode == "manual":
+        return ManualRun(stab, plan, run_seconds=args.hold_seconds)
     if args.mode == "bench":
         return BenchTest(stab, plan)
     if args.mode == "tilt":
@@ -312,11 +324,12 @@ def build_mission(params, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
-    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt"),
+    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual"),
                         help="bench: out of water, pushes back against hand movements from where it rests; "
                              "height: in water, holds level and --hold-height on the down sonar, "
                              "without the calibration dive; tilt: in water, no sonar, holds roll and pitch "
-                             "on T3, T4 and T5 only", default="hold")
+                             "on T3, T4 and T5 only; manual: each thruster at a set percent for --hold-seconds per arm, "
+                             "set with 'set N P' and 'seconds S' on the command port", default="hold")
     parser.add_argument("--hold-height", type=float, default=0.40, help="metres above the floor")
     parser.add_argument("--hold-seconds", type=float, default=60.0)
     parser.add_argument("--start-delay", type=float, default=2.0,
@@ -398,7 +411,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = ("imu",) if args.mode in ("dive", "bench", "height", "tilt") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:
