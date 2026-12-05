@@ -13,6 +13,8 @@ import argparse
 import copy
 import json
 import math
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -20,6 +22,7 @@ import time
 import numpy as np
 
 from .. import params as P
+from ..sequence import Sequence, load_sequence, total_seconds
 from ..allocation import to_pi_order
 from ..calibration.dive import CalibrationDive
 from ..calibration.imu import ImuCorrection
@@ -67,7 +70,8 @@ class Runtime:
         self.last_sent = [0] * 6
         self.last_mode = None
         self.stop_requested = False
-        self.exit_on_done = isinstance(mission, CalibrationDive)
+        self.exit_on_done = isinstance(mission, CalibrationDive) or getattr(mission, "exit_on_done", False)
+        self.next_flush = 0.0
         self.lock = threading.Lock()
         self.snapshot = {}
 
@@ -190,7 +194,9 @@ class Runtime:
             accel_g=None if self.last_accel is None else [round(float(v), 4) for v in self.last_accel],
             att_error_deg=None if info is None else [round(math.degrees(v), 2) for v in info.attitude_error],
             torque_Nm=[round(float(v), 4) for v in stab.last_torque],
-            forces_N=(None if info is None or mission.mode not in ("HOLD", "DESCEND")
+            step=getattr(mission, "step_index", None),
+            forces_N=(None if info is None or not (mission.mode in ("HOLD", "DESCEND")
+                                                    or getattr(mission, "controlling", False))
                       else [round(float(v), 3) for v in info.forces]),
             thruster_sent_pct=self._thruster_percents(),
             dir_high=[int(bool(out.value)) for out in getattr(self.output, "outputs", ())] or None,
@@ -214,6 +220,10 @@ class Runtime:
         if self.log is not None:
             record = dict(snapshot, sonar_new=[[self.sonar_role[s], r, round(a, 3)] for s, r, a in samples or ()])
             self.log.write(json.dumps(record) + "\n")
+            if now >= self.next_flush:
+                # Power can be cut at the end of a run in the water: lose at most 1 s.
+                self.next_flush = now + 1.0
+                self.log.flush()
         if mission.mode != self.last_mode:
             print(f"[{now:8.2f}] {mission.mode}" + (f": {mission.reason}" if mission.reason else ""), flush=True)
             self.last_mode = mission.mode
@@ -228,7 +238,8 @@ class Runtime:
         """Run until a stop command, or until `until` seconds on the clock."""
         next_imu = next_control = self.clock()
         while not self.stop_requested and (until is None or self.clock() < until):
-            if self.exit_on_done and self.mission.mode == DONE:
+            if self.exit_on_done and (self.mission.mode == DONE
+                                      or (self.mission.mode == ABORT and isinstance(self.mission, Sequence))):
                 break
             now = self.clock()
             if now >= next_imu:
@@ -305,6 +316,8 @@ def build_mission(params, args):
         plan.surface_cal_s = args.still_seconds
     elif args.mode != "dive":
         plan.surface_cal_s = 5.0
+    if args.mode == "sequence":
+        return Sequence(stab, args.sequence_data)
     if args.mode == "manual":
         return ManualRun(stab, plan, run_seconds=args.hold_seconds)
     if args.mode == "bench":
@@ -321,10 +334,29 @@ def build_mission(params, args):
     return Supervisor(stab, plan)
 
 
+def detach(argv, args):
+    """Start this command again in a new session, so losing ssh or Wi-Fi cannot stop it."""
+    os.makedirs("logs", exist_ok=True)
+    out = (os.path.splitext(args.log)[0] if args.log else time.strftime("logs/controlsd-%Y%m%d-%H%M%S")) + ".out"
+    command = [sys.executable, "-u", "-m", "raspberry_pi.stabilization.runtime.controlsd"]
+    command += [a for a in argv if a != "--detach"]
+    if args.log and "--log" not in argv:
+        command += ["--log", args.log]
+    with open(out, "a") as handle:
+        process = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                   start_new_session=True)
+    print(f"Started controlsd in the background, process {process.pid}.")
+    print(f"Output: {out}")
+    if args.log:
+        print(f"Log: {args.log}")
+    print(f"Stop it early with: kill -INT {process.pid}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
-    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual"),
+    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual", "sequence"),
                         help="bench: out of water, pushes back against hand movements from where it rests; "
                              "height: in water, holds level and --hold-height on the down sonar, "
                              "without the calibration dive; tilt: in water, no sonar, holds roll and pitch "
@@ -368,6 +400,13 @@ def main(argv=None):
     parser.add_argument("--max-percent", type=float,
                         help=f"PWM cap for every motor in this run, 10-100 (default {TILT_MAX_PERCENT:.0f} in tilt mode, "
                              "else motor.max_percent from the parameters)")
+    parser.add_argument("--sequence", help="sequence mode: JSON file of steps to run with no link "
+                                           "(raspberry_pi/stabilization/sequences/)")
+    parser.add_argument("--auto-arm", action="store_true",
+                        help="arm at start without a command (always on in sequence mode)")
+    parser.add_argument("--detach", action="store_true",
+                        help="keep running after the ssh session or Wi-Fi drops: start again in its own "
+                             "session with output in logs/<log name>.out, then return")
     parser.add_argument("--live", action="store_true",
                         help="also print roll, pitch and each vertical thruster's direction every 0.5 s "
                              "in HOLD; the log has them either way")
@@ -400,6 +439,24 @@ def main(argv=None):
     if not 0 <= args.push_down <= MAX_PUSH_DOWN_N:
         parser.error(f"--push-down must be between 0 and {MAX_PUSH_DOWN_N} N")
 
+    if (args.mode == "sequence") != bool(args.sequence):
+        parser.error("--mode sequence and --sequence FILE go together")
+    if args.mode == "sequence":
+        try:
+            args.sequence_data = load_sequence(args.sequence)
+        except (OSError, ValueError) as error:
+            parser.error(f"--sequence {args.sequence}: {error}")
+        args.auto_arm = True
+        if args.max_percent is None and "max_percent" in args.sequence_data:
+            args.max_percent = float(args.sequence_data["max_percent"])
+    if args.log is None and args.mode in ("tilt", "sequence"):
+        # These runs always keep their log, for reading after the vehicle is back.
+        os.makedirs("logs", exist_ok=True)
+        name = args.mode if args.mode == "tilt" else "seq-" + args.sequence_data.get("name", "run")
+        args.log = time.strftime(f"logs/{name}-%Y%m%d-%H%M%S.jsonl")
+    if args.detach:
+        return detach(argv if argv is not None else sys.argv[1:], args)
+
     params = P.load(args.params)
     max_percent = args.max_percent
     if max_percent is None and args.mode == "tilt":
@@ -411,7 +468,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:
@@ -436,13 +493,14 @@ def main(argv=None):
         except (AttributeError, PermissionError, OSError) as error:
             print(f"Real-time priority not set: {error}", file=sys.stderr)
 
+    import signal
+
+    def stop_on_term(_signum, _frame):
+        raise KeyboardInterrupt  # same clean stop as Ctrl-C: thrusters off, DIR released
+
+    signal.signal(signal.SIGTERM, stop_on_term)
     pwm_map = mc.parse_pwm_map(args.pwm_map) if args.pwm_map else mc.DEFAULT_PWM_MAP
     mission = build_mission(params, args)
-    if args.log is None and args.mode == "tilt":
-        # Every tilt run keeps its log, for checking directions afterwards.
-        import os
-        os.makedirs("logs", exist_ok=True)
-        args.log = time.strftime("logs/tilt-%Y%m%d-%H%M%S.jsonl")
     if args.log:
         print(f"Logging every control step to {args.log}")
     log = open(args.log, "a", buffering=1 << 16) if args.log else None
@@ -470,6 +528,11 @@ def main(argv=None):
             runtime = Runtime(params, imu, output, mission, log=log)
             if args.live:
                 runtime.live_print_every = 0.5
+            if args.auto_arm:
+                runtime.handle_command("arm", time.monotonic())
+                if args.mode == "sequence":
+                    print(f"Sequence {args.sequence}: about {total_seconds(args.sequence_data):.0f} s in all, "
+                          "thrusters off at the end.", flush=True)
             server = CommandServer(runtime.status, port=args.port, token=args.token).start()
             print(f"Ready in {args.mode} mode{' (dry run)' if args.dry_run else ''}. "
                   f"Status v{link.version} firmware. Commands on TCP port {server.port}: status, arm, abort, stop.")

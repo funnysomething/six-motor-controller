@@ -1,0 +1,164 @@
+{
+  "name": "tilt_tuning",
+  "start_delay_s": 60,
+  "still_s": 5,
+  "max_percent": 80,
+  "about": "Rests 15 s with thrusters off to log the balance, then holds level on T3, T4 and T5 at five attitude gains, 20 s each, kicking it nose up at 7 s and rolled at 14 s to log the recovery. About 3 minutes after the 60 s countdown.",
+  "steps": [
+    {
+      "type": "still",
+      "seconds": 15,
+      "label": "resting tilt with thrusters off (balance)"
+    },
+    {
+      "type": "tilt",
+      "seconds": 20,
+      "bandwidth": 1.5,
+      "tilt_clip_deg": 19,
+      "kicks": [
+        {
+          "at": 7,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": 40,
+            "T5": -40
+          }
+        },
+        {
+          "at": 14,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": -40
+          }
+        }
+      ]
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "rest between gains"
+    },
+    {
+      "type": "tilt",
+      "seconds": 20,
+      "bandwidth": 2.0,
+      "tilt_clip_deg": 19,
+      "kicks": [
+        {
+          "at": 7,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": 40,
+            "T5": -40
+          }
+        },
+        {
+          "at": 14,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": -40
+          }
+        }
+      ]
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "rest between gains"
+    },
+    {
+      "type": "tilt",
+      "seconds": 20,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "kicks": [
+        {
+          "at": 7,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": 40,
+            "T5": -40
+          }
+        },
+        {
+          "at": 14,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": -40
+          }
+        }
+      ]
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "rest between gains"
+    },
+    {
+      "type": "tilt",
+      "seconds": 20,
+      "bandwidth": 3.0,
+      "tilt_clip_deg": 19,
+      "kicks": [
+        {
+          "at": 7,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": 40,
+            "T5": -40
+          }
+        },
+        {
+          "at": 14,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": -40
+          }
+        }
+      ]
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "rest between gains"
+    },
+    {
+      "type": "tilt",
+      "seconds": 20,
+      "bandwidth": 4.0,
+      "tilt_clip_deg": 19,
+      "kicks": [
+        {
+          "at": 7,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": 40,
+            "T5": -40
+          }
+        },
+        {
+          "at": 14,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": -40
+          }
+        }
+      ]
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "rest between gains"
+    }
+  ]
+}

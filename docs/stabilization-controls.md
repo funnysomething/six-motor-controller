@@ -562,6 +562,41 @@ The window shows the mode, roll, pitch and heading, and for each thruster its th
 
 `--mode manual` starts the window in manual mode. `--connect <pi-address>` attaches to a controlsd already running on the Pi; Start is off then. Over the command port, `scale N V` does what a thrust factor slider does: `scale 4 0.7` sets T4 to 0.7.
 
+**Autonomous test sequences.** The Wi-Fi link drops once the vehicle is in the water, so every in-water test runs on its own. `--mode sequence` reads a list of steps from a JSON file and runs them on a timer. It arms itself at start. `--detach` keeps it running after the ssh session dies; its printed output goes to `logs/<log name>.out`. Start it on the dock:
+
+```
+python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode sequence \
+    --sequence raspberry_pi/stabilization/sequences/tilt_tuning.json --detach
+```
+
+It prints the process id and the log path, then returns. The run then goes through these stages:
+
+1. A 60 s countdown (`start_delay_s`) to put the vehicle in the water and let go.
+2. Settling with the thrusters off. It waits until the gyro is still, up to 30 s, then measures the gyro bias over `still_s`.
+3. The steps, each logged under its number in the `step` field.
+4. DONE with all thrusters off, and controlsd exits.
+
+Only a stale IMU or a failed ESP32 link stops a run early. Tilt never stops it. To stop a run from the dock, use `kill -INT <pid>` with the printed id.
+
+Two sequence files are in `raspberry_pi/stabilization/sequences/`:
+
+| File | Length after the countdown | What it does |
+|---|---|---|
+| `tilt_tuning.json` | about 2 min 15 s | 15 s with the thrusters off, to log the trim. Then tilt hold on T3-T5 at bandwidths 1.5, 2.0, 2.5, 3.0 and 4.0 rad/s, 20 s each, 80% cap, 19 deg clip. Each hold has a 0.5 s nose-up kick at 7 s and a 0.5 s roll kick at 14 s, to log the recovery. |
+| `pulse_calibration.json` | about 1 min 40 s | Each thruster alone for 0.6 s at +30, -30, +60 and -60%, with 3 s to settle between, to log how hard each one turns the vehicle. |
+
+Step types are `still` (thrusters off), `tilt` (level hold with `bandwidth`, `tilt_clip_deg`, `integral`, `integral_Nm`, `thrusters` and `kicks`) and `manual` (set percents). `raspberry_pi/stabilization/sequence.py` lists every field. Percents use each thruster's positive force: T3-T5 lift the vehicle, T1 and T2 push forward, T6 pushes to starboard. At most 3 thrusters run at once.
+
+After the run, read the log:
+
+```
+python3 -m raspberry_pi.stabilization.runtime.sequence_report logs/seq-tilt_tuning-<time>.jsonl
+```
+
+The report finds the sequence file from the log name. For still steps it gives the mean roll and pitch with the thrusters off, and says which way to move weight when the vehicle rests more than 5 deg off level. For tilt steps it gives the RMS and largest tilt with the kicks left out, the RMS roll and pitch rate, the mean T3-T5 percent, the share of time at the cap, and for each kick the tilt reached, the time to come back within 3 deg and the overshoot. It then names the bandwidth with the lowest RMS tilt among those that did not shake, to pass as `--attitude-bandwidth`. For manual pulses it gives a table of roll, pitch and yaw acceleration per percent for each thruster, and the T4 thrust factor that would match T3.
+
+Run `pulse_calibration` first if the trim is unknown. Its still step shows the trim, and a vehicle resting 20 deg nose up needs ballast moved before a gain can level it.
+
 **A weak thruster.** `motor.water_scale` in the parameters file lists each thruster's thrust relative to the estimate, T1 to T6. The controller divides the force it wants by that value, so a lower value sends that thruster more PWM. On 2026-12-04 T4 pushed less than T3, so T4 is set to 0.75 in `motors.json` and `imu.json` on the Pi. If T4 still looks weaker, lower it further; if it looks stronger, raise it.
 
 ### 8.2 Simulation results
@@ -580,6 +615,7 @@ With the simulator's estimated parameters:
 | Calibration dive through `controlsd` at the 50% cap, plant trimmed to 0.4 N and 1 mm offset | completes and recovers the same values as the direct dive; peak PWM 50% |
 | Same, plant at 0.6 N and 4 mm offset | stays level at the surface, stops after 30 s and names the motor limit |
 | Trim limits at the 50% cap and 2 N full thrust | descends at 0.3 to 0.5 N with 1 mm offset, and at 0.4 N with 2 mm; not at 0.5 N with 2 mm |
+| Both sequence files through `controlsd` with fake ESP32 and DIR pins and a scripted IMU (6 deg nose up, no physics) | every step runs in order and the run ends in DONE; at most 3 thrusters on; peak 80%; `sequence_report` reads the log. This checks the timing, logging and report only, not the control. |
 
 ### 8.3 Changes from the plan above, found while building
 

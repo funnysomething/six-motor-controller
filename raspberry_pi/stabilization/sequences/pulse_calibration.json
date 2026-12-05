@@ -1,0 +1,302 @@
+{
+  "name": "pulse_calibration",
+  "start_delay_s": 60,
+  "still_s": 5,
+  "max_percent": 80,
+  "about": "Pulses each thruster alone for 0.6 s at +30, -30, +60 and -60 percent with 3 s to settle between, and logs the gyro, so the report can give each thruster's roll, pitch and yaw acceleration per percent. About 1 minute 40 s after the 60 s countdown.",
+  "steps": [
+    {
+      "type": "still",
+      "seconds": 10,
+      "label": "resting tilt with thrusters off (balance)"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T3": 30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T3": -30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T3": 60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T3": -60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T4": 30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T4": -30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T4": 60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T4": -60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T5": 30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T5": -30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T5": 60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T5": -60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T1": 30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T1": -30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T1": 60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T1": -60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T2": 30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T2": -30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T2": 60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T2": -60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T6": 30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T6": -30
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T6": 60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    },
+    {
+      "type": "manual",
+      "seconds": 0.6,
+      "pct": {
+        "T6": -60
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "settle"
+    }
+  ]
+}
