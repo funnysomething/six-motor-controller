@@ -11,7 +11,7 @@ A sequence file is JSON:
 
     {
       "name": "tilt_tuning",
-      "start_delay_s": 60,          countdown after start, to put it in the water
+      "start_delay_s": 10,          countdown after start, to put it in the water
       "still_s": 5,                 settle and measure gyro bias, thrusters off
       "max_percent": 80,            PWM cap for the run (optional)
       "steps": [
@@ -80,12 +80,12 @@ def validate_sequence(data):
                     raise ValueError(f"step {number}: pct keys are T1-T6 and values -100 to 100")
         if step.get("thrusters", "vertical") not in ("vertical", "all"):
             raise ValueError(f"step {number}: thrusters is vertical or all")
-    if not 0 <= float(data.get("start_delay_s", 60)) <= 600:
+    if not 0 <= float(data.get("start_delay_s", 10)) <= 600:
         raise ValueError("start_delay_s must be 0-600")
 
 
 def total_seconds(data):
-    return (float(data.get("start_delay_s", 60)) + float(data.get("still_s", 5))
+    return (float(data.get("start_delay_s", 10)) + float(data.get("still_s", 5))
             + sum(float(step["seconds"]) for step in data["steps"]))
 
 
@@ -119,7 +119,7 @@ class Sequence:
         self.data = data
         self.steps = data["steps"]
         self.base_params = copy.deepcopy(stabilizer.params)
-        self.start_delay_s = float(data.get("start_delay_s", 60))
+        self.start_delay_s = float(data.get("start_delay_s", 10))
         self.still_s = float(data.get("still_s", 5))
         self.imu_timeout_s = imu_timeout_s
         self.mode = DISARMED

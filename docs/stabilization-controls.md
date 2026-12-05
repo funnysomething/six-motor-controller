@@ -571,7 +571,7 @@ python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode
 
 It prints the process id and the log path, then returns. The run then goes through these stages:
 
-1. A 60 s countdown (`start_delay_s`) to put the vehicle in the water and let go.
+1. A 10 s countdown (`start_delay_s`) to put the vehicle in the water and let go.
 2. Settling with the thrusters off. It waits until the gyro is still, up to 30 s, then measures the gyro bias over `still_s`.
 3. The steps, each logged under its number in the `step` field.
 4. DONE with all thrusters off, and controlsd exits.

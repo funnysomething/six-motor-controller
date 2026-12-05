@@ -1,9 +1,9 @@
 {
   "name": "pulse_calibration",
-  "start_delay_s": 60,
+  "start_delay_s": 10,
   "still_s": 5,
   "max_percent": 80,
-  "about": "Pulses each thruster alone for 0.6 s at +30, -30, +60 and -60 percent with 3 s to settle between, and logs the gyro, so the report can give each thruster's roll, pitch and yaw acceleration per percent. About 1 minute 40 s after the 60 s countdown.",
+  "about": "Pulses each thruster alone for 0.6 s at +30, -30, +60 and -60 percent with 3 s to settle between, and logs the gyro, so the report can give each thruster's roll, pitch and yaw acceleration per percent. About 1 minute 40 s after the 10 s countdown.",
   "steps": [
     {
       "type": "still",

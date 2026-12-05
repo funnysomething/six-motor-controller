@@ -1,9 +1,9 @@
 {
   "name": "tilt_tuning",
-  "start_delay_s": 60,
+  "start_delay_s": 10,
   "still_s": 5,
   "max_percent": 80,
-  "about": "Rests 15 s with thrusters off to log the balance, then holds level on T3, T4 and T5 at five attitude gains, 20 s each, kicking it nose up at 7 s and rolled at 14 s to log the recovery. About 3 minutes after the 60 s countdown.",
+  "about": "Rests 15 s with thrusters off to log the balance, then holds level on T3, T4 and T5 at five attitude gains, 20 s each, kicking it nose up at 7 s and rolled at 14 s to log the recovery. About 2 minutes 15 s after the 10 s countdown.",
   "steps": [
     {
       "type": "still",
