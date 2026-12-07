@@ -1,0 +1,135 @@
+{
+  "name": "sonar_check",
+  "start_delay_s": 10,
+  "still_s": 5,
+  "max_percent": 80,
+  "about": "Logs the three sonars: 60 s with thrusters off, then pushes forward, back, starboard, port, up and down for 2 s at 30% each with 5 s to coast, so the report can tell which ESP32 sensor faces which way, then a 30 s tilt hold with kicks and 20 s off. About 2 minutes 40 s after the 10 s countdown. Lower the 30% if the tank is small.",
+  "steps": [
+    {
+      "type": "still",
+      "seconds": 60,
+      "label": "sonar baseline, thrusters off"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T1": 30,
+        "T2": 30
+      },
+      "id": "forward",
+      "label": "push forward to find the sonar facing it"
+    },
+    {
+      "type": "still",
+      "seconds": 5,
+      "label": "coast after the forward push"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T1": -30,
+        "T2": -30
+      },
+      "id": "back",
+      "label": "push back to find the sonar facing it"
+    },
+    {
+      "type": "still",
+      "seconds": 5,
+      "label": "coast after the back push"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T6": 30
+      },
+      "id": "starboard",
+      "label": "push starboard to find the sonar facing it"
+    },
+    {
+      "type": "still",
+      "seconds": 5,
+      "label": "coast after the starboard push"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T6": -30
+      },
+      "id": "port",
+      "label": "push port to find the sonar facing it"
+    },
+    {
+      "type": "still",
+      "seconds": 5,
+      "label": "coast after the port push"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T3": 30,
+        "T4": 30,
+        "T5": 30
+      },
+      "id": "up",
+      "label": "push up to find the sonar facing it"
+    },
+    {
+      "type": "still",
+      "seconds": 5,
+      "label": "coast after the up push"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T3": -30,
+        "T4": -30,
+        "T5": -30
+      },
+      "id": "down",
+      "label": "push down to find the sonar facing it"
+    },
+    {
+      "type": "still",
+      "seconds": 5,
+      "label": "coast after the down push"
+    },
+    {
+      "type": "tilt",
+      "seconds": 30,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "kicks": [
+        {
+          "at": 10,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": 40,
+            "T5": -40
+          }
+        },
+        {
+          "at": 20,
+          "seconds": 0.5,
+          "pct": {
+            "T3": 40,
+            "T4": -40
+          }
+        }
+      ],
+      "label": "tilt hold, sonar with the thrusters working and the attitude changing"
+    },
+    {
+      "type": "still",
+      "seconds": 20,
+      "label": "sonar after, thrusters off"
+    }
+  ]
+}

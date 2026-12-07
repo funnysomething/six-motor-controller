@@ -19,6 +19,16 @@ For each step type it reports:
           deg/s^2 per percent, and a table per thruster. Each is the slope of
           a straight-line fit to the gyro over the pulse, so the gyro bias
           does not matter.
+
+Then the sonar, by ESP32 sensor number 1-3, from the raw readings every run
+logs: readings per second, share valid, no echo and no reply, range, noise,
+age, the longest gap and each dropout (over 1 s with no valid reading), and
+whether running thrusters cut the valid share. Manual steps with an "id"
+(forward, back, starboard, port, up, down, as in sonar_check.json) give the
+range change of each sensor, and from those which sensor faces front, left
+and down.
+
+A logs/sonar-*.jsonl file from sonar_log gets the sonar part only.
 """
 
 import argparse
@@ -223,6 +233,171 @@ def pulse_table(pulses):
             for thruster, sides in table.items()}
 
 
+# Sonar -------------------------------------------------------------------------
+
+SONAR_STATE_NAMES = {1: "valid", 2: "no echo", 3: "no reply"}
+DROPOUT_S = 1.0  # a sensor reads every 0.3 s; over this with no valid reading is a dropout
+ROLES = ("front", "left", "down")
+# What each push should do to each role's range: +1 longer, -1 shorter.
+ID_EXPECT = {"forward": ("front", -1), "back": ("front", +1), "starboard": ("left", +1),
+             "port": ("left", -1), "up": ("down", +1), "down": ("down", -1)}
+ID_MIN_MM = 20.0  # a change smaller than this does not identify a sensor
+
+
+def sonar_readings(rows, steps=None):
+    """{ESP32 sensor 1-3: list of (time measured, state, mm, row)}."""
+    readings = {1: [], 2: [], 3: []}
+    for row in rows:
+        for sensor, state, mm, age, _sequence in row.get("sonar_raw") or ():
+            readings.setdefault(sensor, []).append((row["t"] - age, state, mm, row))
+    return readings
+
+
+def thrusters_on(row):
+    return any(abs(v) > 0.5 for v in row.get("thruster_sent_pct") or ())
+
+
+def gaps(times):
+    return np.diff(np.asarray(times, dtype=float)) if len(times) > 1 else np.array([])
+
+
+def sonar_sensor_report(sensor, readings, duration, end_t=None,
+                        quiet_modes=("STILL", "LOG", "SURFACE_CAL", "START_DELAY")):
+    states = [r[1] for r in readings]
+    valid = [r for r in readings if r[1] == 1]
+    report = dict(sensor=sensor, count=len(readings), rate=len(readings) / duration if duration > 0 else 0.0,
+                  shares={name: states.count(code) / len(states) if states else 0.0
+                          for code, name in SONAR_STATE_NAMES.items()})
+    report["gap_all"] = gaps([r[0] for r in readings])
+    valid_t = [r[0] for r in valid]
+    valid_gaps = gaps(valid_t)
+    report["dropouts"] = sorted(((float(g), valid_t[i], valid[i][3].get("mode", "?"))
+                                 for i, g in enumerate(valid_gaps) if g > DROPOUT_S), reverse=True)
+    end = end_t if end_t is not None else (readings[-1][0] if readings else None)
+    if readings and end is not None:
+        last = valid_t[-1] if valid_t else readings[0][0]
+        if end - last > DROPOUT_S:
+            # No valid reading from here to the end of the log.
+            report["dropouts"].insert(0, (float(end - last), last, "to the end"))
+    mm = np.array([r[2] for r in valid], dtype=float)
+    report["mm"] = mm
+    quiet = [r for r in valid if r[3].get("mode") in quiet_modes and not thrusters_on(r[3])]
+    if len(quiet) > 3:
+        diffs = np.abs(np.diff([r[2] for r in quiet]))
+        report["noise_mm"] = float(np.median(diffs))
+        report["quiet_median_mm"] = float(np.median([r[2] for r in quiet]))
+    else:
+        report["noise_mm"] = report["quiet_median_mm"] = math.nan
+    report["age_s"] = float(np.median([r[3]["t"] - r[0] for r in readings])) if readings else math.nan
+    for label, pick in (("off", lambda r: not thrusters_on(r[3])), ("on", lambda r: thrusters_on(r[3]))):
+        group = [r for r in readings if pick(r)]
+        report[f"valid_{label}"] = (sum(1 for r in group if r[1] == 1) / len(group)) if group else math.nan
+        report[f"count_{label}"] = len(group)
+    return report
+
+
+def identify(readings, rows, steps):
+    """Range change of each sensor for each id push, and the best role for each sensor."""
+    starts = {}
+    for row in rows:
+        index = row.get("step")
+        if index is not None and index not in starts:
+            starts[index] = row["t"]
+    changes = {}
+    for index, step in enumerate(steps or ()):
+        move = step.get("id")
+        if move not in ID_EXPECT or index not in starts:
+            continue
+        start, end = starts[index], starts[index] + float(step["seconds"])
+        changes[move] = {}
+        for sensor, items in readings.items():
+            valid = [(t, mm) for t, state, mm, _ in items if state == 1]
+            before = [mm for t, mm in valid if start - 2.0 <= t < start]
+            after = [mm for t, mm in valid if end - 0.5 <= t < end + 2.5]
+            changes[move][sensor] = (float(np.median(after) - np.median(before))
+                                     if before and after else math.nan)
+    if not changes:
+        return changes, None, None
+    score = {}
+    for role in ROLES:
+        for sensor in readings:
+            total = 0.0
+            for move, (expected_role, sign) in ID_EXPECT.items():
+                if expected_role == role and move in changes and not math.isnan(changes[move].get(sensor, math.nan)):
+                    total += sign * changes[move][sensor]
+            score[role, sensor] = total
+    from itertools import permutations
+    sensors = sorted(readings)
+    best = max(permutations(sensors, len(ROLES)),
+               key=lambda p: sum(score[role, s] for role, s in zip(ROLES, p)))
+    return changes, best, score
+
+
+def sonar_report(rows, steps, say):
+    readings = sonar_readings(rows)
+    if not any(readings.values()) and not any("sonar_raw" in row for row in rows):
+        say("\nSonar: this log has no raw sonar readings (it was made before they were logged).")
+        return None
+    duration = rows[-1]["t"] - rows[0]["t"] if len(rows) > 1 else 0.0
+    counts = next((row["sonar_counts"] for row in reversed(rows) if row.get("sonar_counts")), None)
+    say(f"\nSonar over {duration:.0f} s, by ESP32 sensor number (the firmware asks each one every 0.3 s)")
+    say(f"{'':<4}{'reads/s':>8}{'valid':>7}{'no echo':>8}{'no reply':>9}{'median':>8}{'min':>7}{'max':>7}"
+        f"{'noise':>7}{'age':>6}{'longest gap':>12}{'dropouts':>9}")
+    reports = []
+    for sensor in sorted(readings):
+        r = sonar_sensor_report(sensor, readings[sensor], duration, end_t=rows[-1]["t"])
+        reports.append(r)
+        mm, shares = r["mm"], r["shares"]
+        longest = max([d[0] for d in r["dropouts"]] + [float(np.max(r["gap_all"])) if r["gap_all"].size else 0.0])
+        say(f"S{sensor:<3}{r['rate']:>8.2f}{shares['valid']:>7.0%}{shares['no echo']:>8.0%}{shares['no reply']:>9.0%}"
+            f"{fmt(float(np.median(mm)) / 10 if mm.size else math.nan):>8}"
+            f"{fmt(float(np.min(mm)) / 10 if mm.size else math.nan):>7}"
+            f"{fmt(float(np.max(mm)) / 10 if mm.size else math.nan):>7}"
+            f"{fmt(r['noise_mm'] / 10, '.2f'):>7}{fmt(r['age_s'], '.2f'):>6}{longest:>11.1f}s{len(r['dropouts']):>9}")
+    say("Ranges in cm. Noise is the median change between readings while still with the thrusters off. "
+        f"A dropout is over {DROPOUT_S:g} s with no valid reading.")
+    for r in reports:
+        notes = []
+        if r["count"] == 0:
+            notes.append("no readings at all: check its power, UART wiring and that the firmware is status v2")
+        elif r["shares"]["valid"] == 0:
+            notes.append("never gave a valid range: " + ("no UART reply, so check TX and RX"
+                                                          if r["shares"]["no reply"] > 0.5
+                                                          else "no echo, so out of water, blocked, or over 3 m"))
+        if not math.isnan(r["valid_on"]) and not math.isnan(r["valid_off"]) and r["count_on"] > 10:
+            if r["valid_off"] - r["valid_on"] > 0.15:
+                notes.append(f"valid {r['valid_off']:.0%} with thrusters off but {r['valid_on']:.0%} with them on: "
+                             "thruster noise or bubbles")
+        for length, at, mode in r["dropouts"][:3]:
+            notes.append(f"no valid reading for {length:.1f} s from t={at:.1f} ({mode})")
+        if len(r["dropouts"]) > 3:
+            notes.append(f"and {len(r['dropouts']) - 3} shorter dropouts")
+        if notes:
+            say(f"  S{r['sensor']}: " + "; ".join(notes))
+    if counts:
+        say("  Firmware counters: readings the Pi missed " + str(counts.get("missed"))
+            + ", corrupt blocks " + str(counts.get("bad_block"))
+            + ", polls with no reading for 2.5 s " + str(counts.get("stale_polls")) + " (S1, S2, S3)")
+    changes, best, score = identify(readings, rows, steps)
+    if changes:
+        say("\nSonar range change after each push, cm (front should shorten on forward, left lengthen on "
+            "starboard, down lengthen on up)")
+        say(f"{'push':<11}" + "".join(f"{'S' + str(s):>8}" for s in sorted(readings)))
+        for move in ID_EXPECT:
+            if move in changes:
+                say(f"{move:<11}" + "".join(f"{fmt(changes[move][s] / 10):>8}" for s in sorted(readings)))
+        weak = [role for role, s in zip(ROLES, best) if score[role, s] < ID_MIN_MM]
+        say("Best match: " + ", ".join(f"{role} = S{s}" for role, s in zip(ROLES, best)))
+        if weak:
+            say(f"Not sure of {', '.join(weak)}: no sensor's range moved at least {ID_MIN_MM / 10:g} cm the "
+                "expected way on its pushes. A sensor that moved the opposite way may face the other side, "
+                "or a thruster may push the other way. Check by hand with sonar_log on the dock.")
+        else:
+            say(f"Set in imu.json and motors.json: \"sonar\": {{\"esp32_sensor\": {list(best)}}} "
+                "(ESP32 sensor numbers for front, left, down)")
+    return reports
+
+
 # Output ------------------------------------------------------------------------
 
 def fmt(value, spec=".1f"):
@@ -302,7 +477,13 @@ def report(rows, sequence, out=sys.stdout):
             if t3 and t4:
                 say(f"T4 rolls it {t4 / t3:.2f} times as hard as T3 per percent. "
                     f"A T4 thrust factor near {min(2.0, max(0.2, t4 / t3)):.2f} would match them.")
-    return dict(stills=stills, tilts=tilts, pulses=pulses, table=table)
+    sonar = sonar_report(rows, steps, say)
+    return dict(stills=stills, tilts=tilts, pulses=pulses, table=table, sonar=sonar)
+
+
+def sonar_only(rows, out=sys.stdout):
+    """For a sonar_log file: no steps, thrusters off throughout."""
+    return sonar_report(rows, [], lambda text="": print(text, file=out))
 
 
 def main(argv=None):
@@ -310,16 +491,20 @@ def main(argv=None):
     parser.add_argument("log", help="the logs/seq-*.jsonl file of the run")
     parser.add_argument("--sequence", help="the sequence file it ran (default: found from the log name)")
     args = parser.parse_args(argv)
-    path = args.sequence or find_sequence(args.log)
-    if path is None:
-        print("Sequence file not found from the log name; pass --sequence.", file=sys.stderr)
-        return 1
-    with open(path) as handle:
-        sequence = json.load(handle)
     rows = read_log(args.log)
     if not rows:
         print("The log is empty.", file=sys.stderr)
         return 1
+    if rows[0].get("mode") == "LOG":
+        sonar_only(rows)
+        return 0
+    path = args.sequence or find_sequence(args.log)
+    if path is None:
+        print("Sequence file not found from the log name; pass --sequence. Sonar only:", file=sys.stderr)
+        sonar_only(rows)
+        return 0
+    with open(path) as handle:
+        sequence = json.load(handle)
     report(rows, sequence)
     return 0
 

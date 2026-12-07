@@ -77,24 +77,44 @@ class SonarTracker:
 
     V1_PERIOD_S = 0.3
     V1_AGE_S = 0.15
+    RAW_KEEP = 1000  # programs that never call take_raw() keep only this many
 
     def __init__(self):
         self.last_sequence = [None] * 3
         self.last_v1 = [None] * 3
+        # For diagnosis: every new measurement with its raw state and
+        # millimetres, drained by take_raw(), and running counts per sensor.
+        self.raw = []
+        self.counts = dict(bad_block=[0] * 3, missed=[0] * 3, stale_polls=[0] * 3)
+
+    def take_raw(self):
+        """New measurements since the last call: [ESP32 sensor 1-3, state, mm, age s, sequence]."""
+        raw, self.raw = self.raw, []
+        return raw
 
     def update_v2(self, status, received_at, latency_s):
         new = []
         for sensor in range(3):
             block = status[14 + sensor * 6:20 + sensor * 6]
             if len(block) != 6 or block[0] != 0xD1 + sensor or block[5] != checksum(block[:5]):
+                self.counts["bad_block"][sensor] += 1
                 continue
             state, sequence = block[1] & 3, block[1] >> 2
-            if block[4] == 255 or sequence == self.last_sequence[sensor] or state == 0:
+            if block[4] == 255:
+                # Over 2.5 s since the last measurement, or none yet: counted once per poll.
+                self.counts["stale_polls"][sensor] += 1
                 continue
+            if sequence == self.last_sequence[sensor] or state == 0:
+                continue
+            if self.last_sequence[sensor] is not None:
+                # The 6-bit sequence advances once per measurement or timeout.
+                self.counts["missed"][sensor] += (sequence - self.last_sequence[sensor] - 1) % 64
             self.last_sequence[sensor] = sequence
             mm = int.from_bytes(block[2:4], "little")
             age = block[4] * 0.01 + latency_s
             valid = state == 1 and 20 <= mm <= 3000
+            self.raw.append([sensor + 1, state, mm, round(age, 3), sequence])
+            del self.raw[:-self.RAW_KEEP]
             new.append((sensor, mm / 1000.0 if valid else None, age))
         return new
 
@@ -114,6 +134,8 @@ class SonarTracker:
                 continue
             self.last_v1[sensor] = (received_at, state, mm)
             valid = state == 1 and 20 <= mm <= 3000
+            self.raw.append([sensor + 1, state, mm, self.V1_AGE_S, None])
+            del self.raw[:-self.RAW_KEEP]
             new.append((sensor, mm / 1000.0 if valid else None, self.V1_AGE_S))
         return new
 

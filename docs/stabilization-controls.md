@@ -584,6 +584,7 @@ Two sequence files are in `raspberry_pi/stabilization/sequences/`:
 |---|---|---|
 | `tilt_tuning.json` | about 2 min 15 s | 15 s with the thrusters off, to log the trim. Then tilt hold on T3-T5 at bandwidths 1.5, 2.0, 2.5, 3.0 and 4.0 rad/s, 20 s each, 80% cap, 19 deg clip. Each hold has a 0.5 s nose-up kick at 7 s and a 0.5 s roll kick at 14 s, to log the recovery. |
 | `pulse_calibration.json` | about 1 min 40 s | Each thruster alone for 0.6 s at +30, -30, +60 and -60%, with 3 s to settle between, to log how hard each one turns the vehicle. |
+| `sonar_check.json` | about 2 min 40 s | 60 s with the thrusters off, then 2 s pushes at 30% forward, back, starboard, port, up and down with 5 s to coast after each, then a 30 s tilt hold with kicks and 20 s off. Logs how the three sonars behave and which one faces which way. Lower the 30% in a small tank. |
 
 Step types are `still` (thrusters off), `tilt` (level hold with `bandwidth`, `tilt_clip_deg`, `integral`, `integral_Nm`, `thrusters` and `kicks`) and `manual` (set percents). `raspberry_pi/stabilization/sequence.py` lists every field. Percents use each thruster's positive force: T3-T5 lift the vehicle, T1 and T2 push forward, T6 pushes to starboard. At most 3 thrusters run at once.
 
@@ -596,6 +597,21 @@ python3 -m raspberry_pi.stabilization.runtime.sequence_report logs/seq-tilt_tuni
 The report finds the sequence file from the log name. For still steps it gives the mean roll and pitch with the thrusters off, and says which way to move weight when the vehicle rests more than 5 deg off level. For tilt steps it gives the RMS and largest tilt with the kicks left out, the RMS roll and pitch rate, the mean T3-T5 percent, the share of time at the cap, and for each kick the tilt reached, the time to come back within 3 deg and the overshoot. It then names the bandwidth with the lowest RMS tilt among those that did not shake, to pass as `--attitude-bandwidth`. For manual pulses it gives a table of roll, pitch and yaw acceleration per percent for each thruster, and the T4 thrust factor that would match T3.
 
 Run `pulse_calibration` first if the trim is unknown. Its still step shows the trim, and a vehicle resting 20 deg nose up needs ballast moved before a gain can level it.
+
+**Sonar readings.** Every controlsd run logs each new sonar reading in `sonar_raw`, by ESP32 sensor number, so nothing depends on `sonar.esp32_sensor` being right. Each entry is `[sensor 1-3, state, mm, age s, sequence]`. The state is 1 valid, 2 no echo (out of 20-3000 mm), or 3 no reply (no UART answer in 60 ms). `sonar_counts` keeps running totals per sensor:
+- `missed`: readings the Pi never saw, from gaps in the sequence number.
+- `bad_block`: corrupt status blocks.
+- `stale_polls`: polls when a sensor had no reading for over 2.5 s.
+
+The sequence report ends with a sonar table for each sensor: readings per second, share valid, no echo and no reply, median, smallest and largest range, noise, age, the longest gap, and each dropout. A dropout is over 1 s with no valid reading. The report also says when a sensor's valid share drops with the thrusters running. For `sonar_check` it adds the range change of each sensor after each push, and the `sonar.esp32_sensor` value that matches: front shortens on the forward push, left lengthens on the starboard push, down lengthens on the up push.
+
+To check the sensors on the dock or in the tank with the thrusters off:
+
+```
+python3 -m raspberry_pi.stabilization.runtime.sonar_log
+```
+
+It prints each sensor's latest reading twice a second, so a hand held in front of one sensor shows on its line. It logs to `logs/sonar-<time>.jsonl`, which `sequence_report` reads. `--seconds 300 --detach` runs it unattended in the tank.
 
 **A weak thruster.** `motor.water_scale` in the parameters file lists each thruster's thrust relative to the estimate, T1 to T6. The controller divides the force it wants by that value, so a lower value sends that thruster more PWM. On 2026-12-04 T4 pushed less than T3, so T4 is set to 0.75 in `motors.json` and `imu.json` on the Pi. If T4 still looks weaker, lower it further; if it looks stronger, raise it.
 
@@ -616,6 +632,7 @@ With the simulator's estimated parameters:
 | Same, plant at 0.6 N and 4 mm offset | stays level at the surface, stops after 30 s and names the motor limit |
 | Trim limits at the 50% cap and 2 N full thrust | descends at 0.3 to 0.5 N with 1 mm offset, and at 0.4 N with 2 mm; not at 0.5 N with 2 mm |
 | Both sequence files through `controlsd` with fake ESP32 and DIR pins and a scripted IMU (6 deg nose up, no physics) | every step runs in order and the run ends in DONE; at most 3 thrusters on; peak 80%; `sequence_report` reads the log. This checks the timing, logging and report only, not the control. |
+| `sonar_check.json` the same way, with a fake ESP32 sending firmware-format sonar blocks: S1 down, S2 front, S3 left, S1 out for 3 s, S3 losing 40% of readings with thrusters on | the report names `esp32_sensor` [2, 3, 1] and flags the S1 dropout and the S3 loss with thrusters on. A `sonar_log` file with S2 never replying and S3 stopping at 30 s: both flagged. |
 
 ### 8.3 Changes from the plan above, found while building
 

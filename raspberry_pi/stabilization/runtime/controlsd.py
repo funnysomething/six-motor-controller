@@ -217,8 +217,15 @@ class Runtime:
                                                         round(mission.pid.d, 3)])
         with self.lock:
             self.snapshot = snapshot
+        tracker = getattr(getattr(self.output, "link", None), "sonar", None)
+        raw_sonar = tracker.take_raw() if tracker is not None else None  # drained every step, logged or not
         if self.log is not None:
             record = dict(snapshot, sonar_new=[[self.sonar_role[s], r, round(a, 3)] for s, r, a in samples or ()])
+            if tracker is not None:
+                # Raw, by ESP32 sensor number, so the log can be read without
+                # trusting sonar.esp32_sensor: [sensor 1-3, state, mm, age s, sequence].
+                record["sonar_raw"] = raw_sonar
+                record["sonar_counts"] = tracker.counts
             self.log.write(json.dumps(record) + "\n")
             if now >= self.next_flush:
                 # Power can be cut at the end of a run in the water: lose at most 1 s.
