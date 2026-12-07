@@ -495,7 +495,6 @@ def main(argv=None):
 
     if args.realtime:
         try:
-            import os
             os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(50))
         except (AttributeError, PermissionError, OSError) as error:
             print(f"Real-time priority not set: {error}", file=sys.stderr)
