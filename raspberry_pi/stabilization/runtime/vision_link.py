@@ -4,9 +4,11 @@ A Unix datagram socket, as the design's setpoint interface planned. Neither side
 the runner drops a frame when nothing is listening or the queue is full, and controlsd reads whatever has
 arrived at each control step.
 
-Message, JSON, at most a few hundred bytes:
+Each JSON datagram includes the camera frame time and statue tracks:
     {"t": <time.monotonic() of the frame>, "frame": [width, height], "network": true,
      "tracks": [{"id": 3, "label": "undecided", "box": [x0, y0, x1, y1], "clipped": ["bottom"]}]}
+
+When available, the optional ``hoop`` object includes its own capture time, state, and fitted pose.
 """
 
 import json
@@ -42,13 +44,19 @@ def read_phase(path):
         return ""
 
 
-def frame_message(t_mono, frame_size, tracked, network_output):
-    """The datagram for one frame, from the runner's statue tracks: [(blob, track)]."""
-    return json.dumps(dict(
+def frame_message(t_mono, frame_size, tracked, network_output, hoop=None, hoop_t_mono=None):
+    """Send statue tracks and the latest hoop result, with its own capture time."""
+    message = dict(
         t=round(float(t_mono), 4), frame=[int(v) for v in frame_size], network=bool(network_output),
         tracks=[dict(id=int(track.id), label=str(track.label), box=[round(float(v), 1) for v in blob.box],
-                     clipped=sorted(blob.clipped)) for blob, track in tracked]),
-        separators=(",", ":")).encode()
+                     clipped=sorted(blob.clipped)) for blob, track in tracked])
+    if hoop is not None:
+        sample = dict(t=float(t_mono if hoop_t_mono is None else hoop_t_mono), state=hoop.state)
+        if hoop.fit is not None:
+            sample.update(center_m=list(map(float, hoop.fit.pose.center)),
+                          axis=list(map(float, hoop.fit.pose.axis)), axis_valid=bool(hoop.fit.axis_valid))
+        message["hoop"] = sample
+    return json.dumps(message, separators=(",", ":")).encode()
 
 
 class Sender:

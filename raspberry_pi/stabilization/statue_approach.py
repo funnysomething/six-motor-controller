@@ -260,6 +260,9 @@ class StatueApproach:
     """Mission for controlsd. `vision` has poll(), returning the camera messages that arrived."""
 
     exit_on_done = True
+    active_phases = ACTIVE
+    approach_phases = (APPROACH,)
+    timeout_result = "statue not touched"
 
     def __init__(self, stabilizer, vision, plan=None):
         self.stab = stabilizer
@@ -399,12 +402,12 @@ class StatueApproach:
             self._enter(SURFACE_CAL, now, "settling: thrusters off, measuring gyro bias")
         elif self.mode == SURFACE_CAL and elapsed >= plan.still_s:
             self._finish_settling(now)
-        if (self.mode in ACTIVE and now - self.navigation_started_at > plan.run_s
+        if (self.mode in self.active_phases and now - self.navigation_started_at > plan.run_s
                 and self.mode not in (TOUCH, BACK_OFF)):
-            self._enter(DONE, now, f"time limit {plan.run_s:g} s: statue not touched")
+            self._enter(DONE, now, f"time limit {plan.run_s:g} s: {self.timeout_result}")
         self._countdown(now)
         self._remember_heading(now)
-        if self.mode not in ACTIVE:
+        if self.mode not in self.active_phases:
             self.controlling = False
             self.surge = self.heave = 0.0
             return self.stab.idle(now)
@@ -479,12 +482,15 @@ class StatueApproach:
                 self.first_message_at = now
             self.last_message_at = now
             self.messages += 1
-            keep = None if self.sighting is None else self.sighting.track_id
-            sighting = pick_statue(message, self.plan.focal_px, self.plan.any_statue, keep)
-            self.seen.append(sighting is not None)
-            if sighting is not None:
-                self.sighting = sighting
-                self._on_sighting(now, sighting)
+            self._on_frame(now, message)
+
+    def _on_frame(self, now, message):
+        keep = None if self.sighting is None else self.sighting.track_id
+        sighting = pick_statue(message, self.plan.focal_px, self.plan.any_statue, keep)
+        self.seen.append(sighting is not None)
+        if sighting is not None:
+            self.sighting = sighting
+            self._on_sighting(now, sighting)
 
     def _remember_heading(self, now):
         self.headings.append((now, self.stab.attitude.yaw))
@@ -719,7 +725,7 @@ class StatueApproach:
                 extra = self._horizontal(now, 0.0, 0.0)
             else:
                 extra = self._vertical(now, plan.sink_N)
-        elif self.mode == APPROACH:
+        elif self.mode in self.approach_phases:
             extra = self._approach(now, yaw)
         elif self.mode == LOST:
             if elapsed >= plan.lost_hold_s:
@@ -742,7 +748,7 @@ class StatueApproach:
             # Coast first: the forward drift dies down before the push the other way.
             surge = 0.0 if elapsed < plan.coast_s else -plan.back_N
             extra = self._horizontal(now, self._heading_rate(self.goal_yaw), surge)
-        if self.mode not in ACTIVE:
+        if self.mode not in self.active_phases:
             return self._idle(now)
         self.controlling = True
         percents, self.last_info = self.stab.step(now, control_position=False, extra_wrench=extra)

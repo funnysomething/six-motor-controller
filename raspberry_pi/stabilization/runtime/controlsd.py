@@ -23,6 +23,7 @@ import numpy as np
 
 from .. import params as P
 from ..sequence import Sequence, load_sequence, total_seconds
+from ..hoop_mission import HoopMission, HoopPlan
 from ..statue_approach import ApproachPlan, BenchGyro, StatueApproach
 from ..tank_edges import EDGE_MAX_FORCE_N, EDGE_SPEED, FEET, LEGS, TankEdges
 from ..allocation import to_pi_order
@@ -317,7 +318,7 @@ GENTLE_INTEGRAL_LIMIT_NM = (0.15, 0.15, 0.03)
 
 
 def build_mission(params, args):
-    gentle = args.no_sonar or args.mode in ("height", "tilt", "edges", "statue")
+    gentle = args.no_sonar or args.mode in ("height", "tilt", "edges", "statue", "hoop")
     bandwidth = getattr(args, "attitude_bandwidth", None)
     if bandwidth is None and gentle:
         bandwidth = TILT_ATTITUDE_BANDWIDTH if args.mode == "tilt" else GENTLE_ATTITUDE_BANDWIDTH
@@ -345,6 +346,11 @@ def build_mission(params, args):
         plan.surface_cal_s = 5.0
     if args.mode == "sequence":
         return Sequence(stab, args.sequence_data)
+    if args.mode == "hoop":
+        return HoopMission(stab, args.vision_inbox, HoopPlan(
+            start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
+            buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy, scan_lift_N=args.scan_lift,
+            min_push_N=args.min_push, yaw_sign=args.yaw_sign, pass_speed_m_s=args.hoop_pass_speed))
     if args.mode == "statue":
         return StatueApproach(stab, args.vision_inbox, ApproachPlan(
             start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
@@ -382,7 +388,8 @@ def start_vision(args):
     stem = args.log or time.strftime(f"logs/{args.mode}-%Y%m%d-%H%M%S.jsonl")
     inbox = getattr(args, "vision_inbox", None)
     return VisionRecorder(stem, hoop=not args.vision_no_hoop, publish=inbox.path if inbox else None,
-                          phase_file=getattr(args, "phase_file", None)).start()
+                          phase_file=getattr(args, "phase_file", None),
+                          focal=args.camera_focal if args.mode == "hoop" else None).start()
 
 
 def detach(argv, args):
@@ -400,7 +407,7 @@ def detach(argv, args):
     print(f"Started controlsd in the background, process {process.pid}. Output: {out}")
     if args.log:
         print(f"Log: {args.log}")
-    ready = CAMERA_ON if args.mode == "statue" else READY
+    ready = CAMERA_ON if args.mode in ("statue", "hoop") else READY
     print("Waiting for the camera to start recording (about 45 s after boot). Keep the vehicle out of the water.")
     code = follow(out, process, start=start, ready=ready, timeout=args.camera_timeout + 60)
     if code is not None:
@@ -410,7 +417,7 @@ def detach(argv, args):
     return 0
 
 
-CAMERA_ON = "] START_DELAY"  # statue mode: the mission saw the camera's first frame and began its countdown
+CAMERA_ON = "] START_DELAY"  # camera missions start the countdown on their first frame
 READY = "Ready in "  # other modes: printed after the camera is ready and the run is armed
 
 
@@ -454,7 +461,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
     parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual", "sequence", "edges",
-                                           "statue"),
+                                           "statue", "hoop"),
                         help="bench: out of water, pushes back against hand movements from where it rests; "
                              "height: in water, holds level and --hold-height on the down sonar, "
                              "without the calibration dive; tilt: in water, no sonar, holds roll and pitch "
@@ -462,7 +469,8 @@ def main(argv=None):
                              "set with 'set N P' and 'seconds S' on the command port; "
                              "edges: in water, no link, goes down to the floor, forward to the front wall, "
                              "left to the left wall, then back up; statue: in water, no link, finds the Testudo "
-                             "statue with the AI camera, steers to it and touches it", default="hold")
+                             "statue with the AI camera and touches it; hoop: finds, aligns with and passes "
+                             "through the hoop", default="hold")
     parser.add_argument("--hold-height", type=float,
                         help="metres above the floor (height mode: default the height where the hold starts; "
                              "hold and dive: default 0.40)")
@@ -497,7 +505,7 @@ def main(argv=None):
                         help="run length (default 60; statue mode: 200, the navigation time after the camera starts, "
                              "the start delay and the still period)")
     parser.add_argument("--camera-focal", type=float, default=ApproachPlan.focal_px,
-                        help=f"statue mode: camera focal length in pixels at 1280 wide, in water "
+                        help=f"statue or hoop mode: camera focal length in pixels at 1280 wide, in water "
                              f"(default {ApproachPlan.focal_px:g}: the 965 px lens value times 1.33)")
     parser.add_argument("--start-delay", type=float, default=2.0,
                         help="seconds after arm before the still period (default 2)")
@@ -572,7 +580,16 @@ def main(argv=None):
                              "the motors (default 300)")
     parser.add_argument("--vision-no-hoop", action="store_true",
                         help="record statues only, without the hoop tracker (less Pi CPU)")
+    parser.add_argument("--hoop-pass-speed", type=float, default=HoopPlan.pass_speed_m_s,
+                        help="estimated average forward speed in m/s for timing the hoop passage")
     args = parser.parse_args(argv)
+    if args.mode == "hoop":
+        if args.no_vision or args.vision_no_hoop:
+            parser.error("--mode hoop requires live hoop vision")
+        if not 0 < args.hoop_pass_speed <= 0.30:
+            parser.error("--hoop-pass-speed must be positive and at most 0.30 m/s")
+        if not math.isfinite(args.camera_focal) or args.camera_focal <= 0:
+            parser.error("--camera-focal must be positive and finite")
     if args.max_percent is not None and not 10 <= args.max_percent <= 100:
         parser.error("--max-percent must be 10-100")
     if args.allow_unverified and not args.dry_run:
@@ -590,16 +607,16 @@ def main(argv=None):
     if args.hold_seconds is None:
         # Statue: 200 s of navigation, so with the 10 s countdown, 5 s still and 15 s touch and back-off the
         # whole run from the camera's first frame is under 4 minutes.
-        args.hold_seconds = 200.0 if args.mode == "statue" else 60.0
+        args.hold_seconds = 200.0 if args.mode in ("statue", "hoop") else 60.0
     if args.mode != "height" and any(v is not None for v in (args.height_kp, args.height_ki, args.height_kd)):
         parser.error("--height-kp, --height-ki and --height-kd need --mode height")
-    if args.buoyancy is not None and args.mode not in ("height", "statue"):
-        parser.error("--buoyancy needs --mode height or statue")
-    if args.mode == "statue":
+    if args.buoyancy is not None and args.mode not in ("height", "statue", "hoop"):
+        parser.error("--buoyancy needs --mode height, statue or hoop")
+    if args.mode in ("statue", "hoop"):
         if args.no_vision:
             parser.error("--mode statue steers by the camera: it cannot run with --no-vision")
         if args.no_sonar:
-            parser.error("--mode statue never uses the sonars; leave out --no-sonar")
+            parser.error(f"--mode {args.mode} never uses the sonars; leave out --no-sonar")
         args.auto_arm = True
         if args.start_delay == 2.0:
             args.start_delay = 10.0  # time to put it in the water after a detached start
@@ -643,7 +660,7 @@ def main(argv=None):
         args.auto_arm = True
         if args.max_percent is None and "max_percent" in args.sequence_data:
             args.max_percent = float(args.sequence_data["max_percent"])
-    if args.log is None and args.mode in ("tilt", "sequence", "height", "edges", "statue"):
+    if args.log is None and args.mode in ("tilt", "sequence", "height", "edges", "statue", "hoop"):
         # These runs always keep their log, for reading after the vehicle is back.
         os.makedirs("logs", exist_ok=True)
         name = "seq-" + args.sequence_data.get("name", "run") if args.mode == "sequence" else args.mode
@@ -684,7 +701,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence", "edges", "statue") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence", "edges", "statue", "hoop") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:
@@ -720,7 +737,7 @@ def main(argv=None):
     args.phase_file = None if args.no_vision else phase_path()
     if args.phase_file:
         write_phase(args.phase_file, "waiting for the thrusters")
-    if args.mode == "statue":
+    if args.mode in ("statue", "hoop"):
         from .vision_link import Inbox
         args.vision_inbox = Inbox()
     mission = build_mission(params, args)
@@ -744,7 +761,7 @@ def main(argv=None):
             print(f"Waiting for the camera and its model, up to {args.camera_timeout:.0f} s "
                   "(about 45 s the first time after boot)...", flush=True)
             progress = lambda waited: print(f"  still loading the camera, {waited:.0f} s", flush=True)
-            if args.mode == "statue":
+            if args.mode in ("statue", "hoop"):
                 # Keep the vehicle still on the bench until the camera is ready: the gyro bias is read now.
                 print("Keep the vehicle still out of the water until the camera is ready: "
                       "measuring the gyro bias.", flush=True)
@@ -791,7 +808,7 @@ def main(argv=None):
                 if args.mode == "sequence":
                     print(f"Sequence {args.sequence}: about {total_seconds(args.sequence_data):.0f} s in all, "
                           "thrusters off at the end.", flush=True)
-                if args.mode != "statue":  # statue mode prints its own countdown
+                if args.mode not in ("statue", "hoop"):  # camera missions print their own countdown
                     delay = getattr(mission, "start_delay_s", args.start_delay)
                     print(f"Countdown started: put the vehicle in the water now. The run starts in {delay:.0f} s.",
                           flush=True)

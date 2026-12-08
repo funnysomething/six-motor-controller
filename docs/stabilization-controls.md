@@ -697,6 +697,14 @@ With `--detach`, the command stays in the terminal and shows the start: the came
 
 **Time limit for any run.** `--max-seconds N` stops the run N seconds after the camera is ready and the countdown starts, in any mode. The count includes the countdown and the still period, not the camera loading. The thrusters turn off and the video closes, the same as at a normal end. A sequence that finishes first ends as usual. For example, `--max-seconds 60` cuts `dof_check`, about 105 s, after its first minute. `--hold-seconds` stays the hold length in the hold, height, tilt, bench, manual and statue modes; sequences ignore it.
 
+**Find and pass through the hoop.** `--mode hoop` starts the camera, gives the operator time to put the vehicle in the water, then levels and sweeps. A fresh, confirmed two-rim pose guides yaw, sideways thrust and heave. The vehicle holds forward thrust until the opening is centered and the vehicle faces along its axis. It starts the final straight pass after three distinct aligned observations at close range. The pass uses a fixed heading and a timer, then shuts the motors off and ends the run.
+
+```sh
+python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode hoop --detach
+```
+
+Use `--dry-run` to check the Pi's vision feed before enabling thrust. The pass assumes an upright hoop, a forward-facing camera near the vehicle centerline, and enough clearance for the vehicle envelope. `--camera-focal` sets the in-water focal length at 1280 px wide. `--hoop-pass-speed` sets the estimated average speed used to time the final push, with a default of 0.10 m/s. The timer estimates clearance past the far rim from the last confirmed range and the vehicle length. Tank validation of the optical calibration, clearance and travel speed is still needed.
+
 **Find and touch the statue with the camera.** `--mode statue` uses the live camera to find the Testudo statue, steer to it and touch it, with no link in the water:
 
     python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode statue --detach

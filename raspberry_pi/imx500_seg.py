@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from raspberry_pi.underwater_capture import SENSOR_MODE, field_of_view  # noqa: E402
 from raspberry_pi.underwater_vision import StatueTracker, blobs_from_masks  # noqa: E402
 from raspberry_pi.underwater_vision.hoop import Camera, HoopModel  # noqa: E402
-from raspberry_pi.underwater_vision.hoop_tracker import HoopTracker  # noqa: E402
+from raspberry_pi.underwater_vision.hoop_tracker import HoopTracker, HoopTrackerConfig  # noqa: E402
 from raspberry_pi.underwater_vision.segmentation import CLASSES, decode, largest_hoop  # noqa: E402
 from raspberry_pi.underwater_vision.state import vision_state  # noqa: E402
 
@@ -45,8 +45,7 @@ def parse_args(argv=None):
                         help='pixels at 1280 wide; nominal lens value, not an underwater calibration')
     parser.add_argument('--video', type=Path, help='optional annotated .mp4 (costs Pi CPU)')
     parser.add_argument('--phase-file', help='text file with controlsd\'s phase, drawn on every video frame')
-    parser.add_argument('--publish', help='Unix datagram socket to send each frame\'s statue tracks to '
-                                          '(controlsd --mode statue sets it)')
+    parser.add_argument('--publish', help='Unix datagram socket for live statue tracks and hoop poses')
     parser.add_argument('--watch-pid', type=int,
                         help='stop, closing the log and video, once this process has ended (controlsd sets it)')
     args = parser.parse_args(argv)
@@ -73,7 +72,7 @@ class Pipeline:
         self.statues = StatueTracker()
         focal = focal_1280 * frame_size[0] / 1280
         self.camera = Camera(focal, focal, frame_size[0] / 2, frame_size[1] / 2, frame_size)
-        self.hoops = HoopTracker(self.camera, HoopModel()) if hoop else None
+        self.hoops = HoopTracker(self.camera, HoopModel(), HoopTrackerConfig(max_gap_s=.6)) if hoop else None
 
     def step(self, outputs, image, t):
         timing = {}
@@ -114,7 +113,7 @@ def _hoop_child(connection, memory_name, frame_size, focal_1280, lock, fresh, st
     shared_masks = np.ndarray((3, h, w), bool, memory.buf, offset=h * w * 3)
     header = np.ndarray(2, np.float64, memory.buf, offset=h * w * 6)  # frame time, regions present
     focal = focal_1280 * w / 1280
-    tracker = HoopTracker(Camera(focal, focal, w / 2, h / 2, frame_size), HoopModel())
+    tracker = HoopTracker(Camera(focal, focal, w / 2, h / 2, frame_size), HoopModel(), HoopTrackerConfig(max_gap_s=.6))
     try:
         while not stop.is_set():
             if not fresh.wait(.2):
@@ -318,13 +317,15 @@ def run(args):
                 missing += outputs is None  # network result not ready for this frame
                 t = time.monotonic() - begin
                 found, tracked, hoop, timing = pipeline.step(outputs, image, t)
-                if sender is not None:  # first, before the hoop and video work: controlsd steers on it
-                    sender.send(frame_message(begin + t, (args.width, args.height), tracked, outputs is not None))
                 hoop_t = None
                 if worker is not None:
                     worker.collect(timing)
-                    worker.submit(image, found, t, timing)
                     hoop, hoop_t = worker.state, worker.frame_t
+                if sender is not None:  # publish before submitting more work or encoding video
+                    sender.send(frame_message(begin + t, (args.width, args.height), tracked, outputs is not None,
+                                              hoop, None if hoop_t is None else begin + hoop_t))
+                if worker is not None:
+                    worker.submit(image, found, t, timing)
                 if frames:  # the first wait includes the firmware upload
                     timing['wait_ms'] = (grabbed - waited) * 1e3
                 timing['meta_ms'] = (converted - grabbed) * 1e3
