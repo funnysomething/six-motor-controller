@@ -77,58 +77,57 @@ class ApproachPlan:
     focal_px: float = 1283.0  # at 1280 wide: the 965 px lens value times 1.33 for water behind a flat port
     # Turning. Yaw is light and barely damped: on 2026-12-07 a 0.1 N push on T1 and T2 for 2 s reached
     # 32-44 deg/s and the vehicle coasted at 11-14 deg/s after it. So the mission sets the turn rate from the
-    # gyro, with a small torque, and stops the turn before it reverses.
-    max_rate_dps: float = 5.0
-    yaw_kp_Nm_per_rad_s: float = 0.15
+    # gyro, with torque capped below full power, and stops the turn before it reverses.
+    max_rate_dps: float = 12.0
+    yaw_kp_Nm_per_rad_s: float = 0.25
     yaw_ki_Nm_per_rad: float = 0.05
-    yaw_integral_Nm: float = 0.006
-    max_yaw_torque_Nm: float = 0.012  # 0.058 N on each of T1 and T2
-    brake_torque_Nm: float = 0.02  # when it turns faster than wanted or the wrong way
-    heading_gain: float = 0.5  # deg/s of turn per degree of heading error
+    yaw_integral_Nm: float = 0.008
+    max_yaw_torque_Nm: float = 0.035  # > 2*min_push_N*yaw_arm_m so turns run continuously, not pulsed
+    brake_torque_Nm: float = 0.04  # when it turns too fast or the wrong way
+    overshoot_coast_dps: float = 3.5  # coast down on drag instead of reversing thrusters on mild overshoot
+    heading_gain: float = 0.8  # deg/s of turn per degree of heading error
     heading_deadband_deg: float = 1.5
     # The tank drifts the vehicle 1-2 deg/s with the thrusters off, and the gyro is noisy with them on, so
-    # "stopped" is a smoothed rate under 1.5 deg/s, and no wait for it lasts longer than stop_max_s.
+    # "stopped" is a smoothed rate under stopped_dps, and no wait for it lasts longer than stop_max_s.
     rate_smoothing_s: float = 0.25
-    stopped_dps: float = 1.5
-    stopped_hold_s: float = 0.5
-    stop_max_s: float = 4.0
+    stopped_dps: float = 2.0
+    stopped_hold_s: float = 0.3
+    stop_max_s: float = 2.0
     # Thrust under 0.02 N per thruster is sent as zero, so a small correction never reached T1 and T2.
-    # A rate error past min_torque_error_dps gets at least this much torque: 0.024 N on each.
-    min_yaw_torque_Nm: float = 0.005
+    # A rate error past min_torque_error_dps gets at least this much torque.
+    min_yaw_torque_Nm: float = 0.008
     min_torque_error_dps: float = 0.75
-    # Scan: look ahead, then sweep left and right. 5 deg/s moves the view about 1 deg per frame at the
-    # 5.7 FPS the Pi recorded on 2026-12-08 (the blurred tank run turned 30-77 deg/s); the camera sees
-    # about 53 deg across. Reaching +-180 takes under 3 minutes, inside the 200 s navigation time.
-    look_ahead_s: float = 4.0
-    scan_rate_dps: float = 5.0
+    # Scan: look ahead, then sweep left and right. 10 deg/s moves ~1.9 deg per frame at 5.2 FPS across
+    # a 53 deg view (~28 frames to cross), fast enough to cover +-180 deg well inside run_s.
+    look_ahead_s: float = 2.0
+    scan_rate_dps: float = 10.0
     sweep_deg: tuple = (45.0, 120.0, 180.0)  # with 53 deg of view: +-71, +-146 deg, then all round
     max_sinks: int = 2
-    sink_N: float = 0.15
+    sink_N: float = 0.35
     sink_s: float = 3.0
     confirm_frames: int = 3  # of the last 5 messages, before a scan turns toward a sighting
     lost_s: float = 1.5
-    lost_hold_s: float = 3.0
-    surge_N: float = 0.16  # T1 and T2 together; about 3 cm/s
-    align_deg: float = 8.0  # no forward push past this heading error, full push inside half of it
-    surge_max_rate_dps: float = 2.0  # nor while turning faster than this
+    lost_hold_s: float = 2.0
+    surge_N: float = 0.45  # T1 and T2 together (> 2*min_push_N so forward push runs continuously)
+    align_deg: float = 16.0  # no forward push past this heading error, full push inside half of it
+    surge_max_rate_dps: float = 8.0  # nor while turning faster than this
     heave_start_deg: float = 10.0  # statue this far above or below the centre: stop and heave
     heave_stop_deg: float = 4.0
-    heave_N: float = 0.12
-    # Heave runs T3-T5 alone, so T1 and T2 cannot hold the heading meanwhile: in short bursts, with the
+    heave_N: float = 0.40  # downward heave (> 3*min_push_N for continuous T3-T5 thrust)
+    heave_up_N: float = 0.65  # stronger upward heave to overcome sinking and reverse_ratio=0.8
+    # Heave runs T3-T5 alone, so T1 and T2 cannot hold the heading meanwhile: in bursts, with the
     # heading put right between them.
-    heave_max_s: float = 1.5
-    heave_rest_s: float = 1.5
+    heave_max_s: float = 2.5
+    heave_rest_s: float = 0.8
     touch_fill: float = 0.8  # statue box height over frame height: about 0.3 m from a 25 cm statue
-    touch_N: float = 0.15
-    touch_s: float = 8.0  # no sensor feels the contact: push this long; 0.15 N is the weight of 15 g
-    coast_s: float = 3.0  # thrusters off between the forward touch and the reverse push
-    back_N: float = 0.15
-    back_s: float = 4.0
-    # Small pushes as pulses (Pulser). The motors were only ever seen to move the vehicle at about 29% PWM,
-    # 0.1 N each (dof_check, 2026-12-07); the rate loop and the lift asked for 18-24%, and in the tank the
-    # vehicle only drifted right and sank. Each pulse is min_push_N on each thruster that makes it.
+    touch_N: float = 0.40
+    touch_s: float = 6.0  # no sensor feels the contact: push this long
+    coast_s: float = 2.0  # thrusters off between the forward touch and the reverse push
+    back_N: float = 0.40
+    back_s: float = 3.5
+    # Small pushes as pulses (Pulser). Each pulse is min_push_N on each thruster that makes it.
     min_push_N: float = 0.1
-    pulse_s: float = 0.15  # a 0.15 s yaw pulse changes the turn rate about 3 deg/s
+    pulse_s: float = 0.10  # shorter pulse for smoother trim without overshooting target rate
     yaw_arm_m: float = 0.103  # T1 and T2 either side of the centre: torque = 2 * push * arm
     # On 2026-12-08 at 16:06 a push to starboard turned the vehicle to port, the reverse of the 12-07
     # dof_check with the same PWM, so braking a slow turn spun it up to 44 deg/s. yaw_sign multiplies every
@@ -137,16 +136,15 @@ class ApproachPlan:
     yaw_sign: float = 1.0
     check_yaw_sign: bool = True
     sign_window_s: float = 1.5
-    sign_impulse_Nms: float = 0.015  # about 0.6 s of pulse-level push; on 12-07 that is +12 deg/s
-    sign_dps: float = 6.0
+    sign_impulse_Nms: float = 0.025
+    sign_dps: float = 10.0
     buoyancy_N: float = 0.0  # net buoyancy, positive floats: a steady push down of this much
     # The vehicle sank slowly while sweeping on 2026-12-08. Lifting needs T3-T5 together, and turning needs
     # T1 and T2, more than the 3 thrusters allowed at once, so the sweep lifts in bursts: every
-    # lift_every_s of sweeping, scan_lift_N up on T3-T5 alone for lift_s while the turn coasts. That is
-    # about a quarter of scan_lift_N on average. Approach centres the statue with its own heave.
-    scan_lift_N: float = 0.08
-    lift_every_s: float = 6.0
-    lift_s: float = 2.0  # about 0.02 N up on average, sent as 0.3 N pulses on T3-T5
+    # lift_every_s of sweeping, scan_lift_N up on T3-T5 alone for lift_s while the turn coasts.
+    scan_lift_N: float = 0.45
+    lift_every_s: float = 4.5
+    lift_s: float = 1.8
     imu_timeout_s: float = 0.05
     max_pressure_rise_hPa: float = 20.0
 
@@ -580,6 +578,13 @@ class StatueApproach:
                 self.braking = False
         self.rate_ref = rate_ref
         error = rate_ref - self.rate
+        # Coast down on water drag when turning the right way and only mildly above rate_ref,
+        # instead of firing opposite-direction pulses that trigger reversal pauses and oscillation.
+        mild_overshoot = (rate_ref * self.rate > 0 and abs(self.rate) > abs(rate_ref)
+                          and abs(self.rate) <= abs(rate_ref) + math.radians(plan.overshoot_coast_dps))
+        if mild_overshoot and not self.braking:
+            self.yaw_torque = 0.0
+            return 0.0
         if self.braking or abs(self.rate) > limit * 1.5:
             self.yaw_integral = 0.0
             cap = plan.brake_torque_Nm
@@ -613,9 +618,20 @@ class StatueApproach:
         stab.target = Target(yaw=stab.attitude.yaw, hold_yaw=False)
         torque = self._yaw_torque(now, rate_ref)
         self.surge, self.heave = surge, 0.0
-        wanted = self.yaw_pulse(now, torque)
-        self.yaw_sent = self.yaw_sign * wanted
         self.surge_sent = self.surge_pulse(now, surge)
+        # When surge already keeps both T1 and T2 spinning above min_push_N, pass differential yaw
+        # torque straight through instead of chopping it into pulses.
+        min_N = self.plan.min_push_N
+        if min_N > 0 and abs(self.surge_sent) >= 2 * min_N:
+            headroom_Nm = (abs(self.surge_sent) / 2 - min_N) * 2 * self.plan.yaw_arm_m
+            if abs(torque) <= headroom_Nm:
+                self.yaw_pulse.reset()
+                wanted = torque
+            else:
+                wanted = self.yaw_pulse(now, torque)
+        else:
+            wanted = self.yaw_pulse(now, torque)
+        self.yaw_sent = self.yaw_sign * wanted
         if surge or self.surge_sent or self.mode not in (SCAN, APPROACH, LOST):
             self.sign_history.clear()  # a forward push on T1 and T2 can turn it too: judge turns alone
         else:
@@ -773,7 +789,12 @@ class StatueApproach:
                 self.heave_rest_until = now + plan.heave_rest_s  # T1 and T2 put the heading right
             else:
                 scale = min(1.0, abs(elevation) / math.radians(2 * plan.heave_start_deg))
-                return self._vertical(now, math.copysign(plan.heave_N * max(0.5, scale), elevation))
+                base = plan.heave_up_N if elevation < 0 else plan.heave_N
+                mag = base * max(0.75, scale)
+                min_cont = 3 * plan.min_push_N
+                if base >= min_cont:
+                    mag = max(mag, min_cont)
+                return self._vertical(now, math.copysign(mag, elevation))
         error = abs(wrap_pi(self.goal_yaw - yaw))
         surge = 0.0
         if not self.braking and abs(self.rate) < math.radians(plan.surge_max_rate_dps):
