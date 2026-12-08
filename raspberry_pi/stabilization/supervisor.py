@@ -506,14 +506,21 @@ class SonarImuHeightHold(HeightHold):
     really moved (a step, a slope, a different target) and the estimate
     restarts at the new height.
 
+    The hold starts from the median of the down readings taken in the still
+    period, when the thrusters are off and the sonar works best. Without
+    any, it waits for two readings that agree within CONFIRM_M, so one bad
+    reading cannot become the start height.
+
     With no accepted reading, in stages:
       under COAST_S          the estimate runs on the IMU; nothing changes
-      COAST_S to IMU_ONLY_S  speed leaks back to zero over VELOCITY_LEAK_S, so
-                             the hold resists rising and sinking but drifts
-      over IMU_ONLY_S        no height control: only the learned buoyancy
-                             push, which starts at 0 N, and level
-    When readings come back after IMU_ONLY_S, the estimate restarts at the
-    sonar height and the target eases back to the goal.
+      COAST_S to IMU_ONLY_S  no height correction: the IMU height drifts too
+                             fast under thrust (40 cm in 6 s on 2026-12-07),
+                             so the push is the learned buoyancy push plus
+                             damping of the IMU's vertical speed, which leaks
+                             to zero over VELOCITY_LEAK_S
+      over IMU_ONLY_S        only the learned buoyancy push, and level
+    When readings come back after IMU_ONLY_S, two that agree restart the
+    estimate at the sonar height, and the target eases back to the goal.
 
     The goal is --hold-height, or without it the height of the first reading,
     but never under MIN_TARGET_M. The estimate never goes below the floor.
@@ -526,7 +533,9 @@ class SonarImuHeightHold(HeightHold):
     exit_on_done = True
     COAST_S = 2.0
     IMU_ONLY_S = 10.0
-    VELOCITY_LEAK_S = 3.0
+    VELOCITY_LEAK_S = 2.0
+    CONFIRM_M = 0.10
+    PRE_HOLD_S = 6.0       # still-period readings this recent start the hold
     GAIN_HEIGHT = 0.4      # fraction of the difference added to the height
     GAIN_SPEED = 0.8       # 1/s: speed correction per metre of difference
     GAIN_BIAS = 0.3        # 1/s^2: accelerometer bias correction per metre
@@ -535,7 +544,7 @@ class SonarImuHeightHold(HeightHold):
     GATE_GROWTH_M_S = 0.1  # a neutral vehicle seldom moves faster
     MAX_GATE_M = 1.0
     HISTORY_S = 1.5
-    MAX_BUOYANCY_N = 0.3   # neutral: the learned push is capped at this
+    MAX_BUOYANCY_N = 0.8   # the learned push is capped at this; 0.3 was reached on 2026-12-07
     MIN_TARGET_M = 0.15    # the target never goes nearer the floor than this
 
     def __init__(self, *args, hold_start=False, **kwargs):
@@ -546,6 +555,7 @@ class SonarImuHeightHold(HeightHold):
         self.hold_start = hold_start
         self.last_accel = None
         self.reference_g = None
+        self.pre_readings = []  # (measured at, tilt-corrected height) before the hold
         self._reset_estimate()
 
     def _reset_estimate(self):
@@ -559,6 +569,7 @@ class SonarImuHeightHold(HeightHold):
         self.stage = "waiting"
         self.sonar_height_m = None  # newest tilt-corrected reading, accepted or not
         self.accepted = None
+        self.candidates = []       # first readings waiting to be confirmed
         self.counts = dict(accepted=0, rejected=0, restarts=0)
 
     def record_imu(self, gyro_rad_s, accel_g):
@@ -568,6 +579,22 @@ class SonarImuHeightHold(HeightHold):
     def _check(self, now, health):
         # No sonar aborts: dropouts are handled in stages.
         return Supervisor._check(self, now, health)
+
+    def step(self, now, health):
+        if self.mode in (START_DELAY, SURFACE_CAL):
+            self._record_pre_hold(now, health)
+        return super().step(now, health)
+
+    def _record_pre_hold(self, now, health):
+        down = health.sonar_range_m[SONAR_DOWN]
+        if down is None:
+            return
+        measured_at = now - health.sonar_age_s[SONAR_DOWN]
+        if self.pre_readings and measured_at <= self.pre_readings[-1][0] + 1e-6:
+            return
+        roll, pitch, _ = self.stab.attitude.euler
+        self.pre_readings.append((measured_at, down * math.cos(roll) * math.cos(pitch)))
+        self.pre_readings = [r for r in self.pre_readings if measured_at - r[0] <= self.PRE_HOLD_S]
 
     def _start_hold_without_sonar(self, now):
         samples = self.accel_samples or ([self.last_accel] if self.last_accel is not None else [])
@@ -579,9 +606,18 @@ class SonarImuHeightHold(HeightHold):
         self.pid = Pid(kp, ki, kd, low=-self.max_down, high=self.max_up, start=-self.buoyancy_N,
                        integral_limit=max(self.MAX_BUOYANCY_N, abs(self.buoyancy_N)))
         self._reset_estimate()
+        recent = [r for r in self.pre_readings if now - r[0] <= self.PRE_HOLD_S]
+        start = ""
+        if len(recent) >= 2:
+            height = float(np.median([h for _, h in recent[-7:]]))
+            self.last_step_at = now
+            self._start_at(height, recent[-1][0], now, restart=False)
+            self.last_reading_at = recent[-1][0]
+            self.counts["accepted"] += 1
+            start = f", starting at {height:.2f} m from {len(recent)} still readings"
         kp, ki, kd = self.gains
         goal = "the height where it starts" if self.hold_start else f"{self.goal_m:.2f} m above the floor"
-        self.reason = (f"height hold on the down sonar and IMU, T3, T4, T5: going to {goal}, "
+        self.reason = (f"height hold on the down sonar and IMU, T3, T4, T5: going to {goal}{start}, "
                        f"PID kp {kp} ki {ki} kd {kd}, buoyancy {self.buoyancy_N:+.2f} N")
 
     def _up_accel(self):
@@ -623,6 +659,9 @@ class SonarImuHeightHold(HeightHold):
         self.rejected = []
         if restart:
             self.counts["restarts"] += 1
+        if self.hold_start and not restart and self.target_m is None:
+            # Without --hold-height the goal is this first height, kept through restarts.
+            self.goal_m = max(self.MIN_TARGET_M, height)
         if restart or self.target_m is None:
             # Start the target here and ease it to the goal, so a restart does not jump the push.
             self.target_m = max(self.MIN_TARGET_M, height)
@@ -650,15 +689,17 @@ class SonarImuHeightHold(HeightHold):
 
     def _take(self, height, measured_at, now):
         self.sonar_height_m = height
-        if self.height_m is None:
-            self._start_at(height, measured_at, now, restart=False)
-            self.counts["accepted"] += 1
-            self.accepted = True
-            return
-        if self.stage == "level only":
-            self._start_at(height, measured_at, now, restart=True)
-            self.counts["accepted"] += 1
-            self.accepted = True
+        if self.height_m is None or self.stage == "level only":
+            # Start or restart only on two readings that agree, so one bad
+            # reading (2.34 m among 0.80 m ones on 2026-12-07) cannot set the height.
+            self.candidates = [c for c in self.candidates if measured_at - c[0] < 3.0] + [(measured_at, height)]
+            if len(self.candidates) >= 2 and abs(self.candidates[-1][1] - self.candidates[-2][1]) < self.CONFIRM_M:
+                self._start_at(height, measured_at, now, restart=self.height_m is not None)
+                self.candidates = []
+                self.counts["accepted"] += 1
+                self.accepted = True
+            else:
+                self.accepted = False
             return
         error = height - self._estimate_at(measured_at)
         gate = min(self.MAX_GATE_M, self.GATE_M + self.GATE_GROWTH_M_S * (measured_at - self.last_fix_at))
@@ -689,11 +730,17 @@ class SonarImuHeightHold(HeightHold):
             # No height: only the learned buoyancy push, and level.
             self.push_N = self.pid.integral
             return np.array([0, 0, -self.push_N, 0, 0, 0])
+        if self.stage == "imu only":
+            # No height correction from the drifting IMU height: damp the
+            # vertical speed on top of the learned buoyancy push.
+            pid = self.pid
+            pid.p, pid.d = 0.0, -pid.kd * self.velocity_m_s
+            self.push_N = min(pid.high, max(pid.low, pid.integral + pid.d))
+            return np.array([0, 0, -self.push_N, 0, 0, 0])
         if self.target_m is None:
             self.target_m = max(self.MIN_TARGET_M, self.height_m)
-        if not self.hold_start:
-            step = self.stab.params["control"]["max_speed_m_s"] * dt
-            self.target_m += max(-step, min(step, self.goal_m - self.target_m))
+        step = self.stab.params["control"]["max_speed_m_s"] * dt
+        self.target_m += max(-step, min(step, self.goal_m - self.target_m))
         self.push_N = self.pid.update(self.target_m - self.height_m, self.velocity_m_s, dt)
         return np.array([0, 0, -self.push_N, 0, 0, 0])
 

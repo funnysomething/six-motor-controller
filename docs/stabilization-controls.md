@@ -514,7 +514,7 @@ It needs only the IMU calibration and the motor map. `--auto-arm` starts it with
 
 `--down-sensor` gives the ESP32 sensor number, 1-3, of the sonar that faces down, for this run only. Take it from the `sonar_check` report. Without it, `sonar.esp32_sensor` in the parameters decides, and its default makes sensor 3 the down sonar.
 
-Without `--hold-height` it holds the height of its first down reading. With it, the target moves from there to that many metres above the floor at 10 cm/s.
+It starts from the median of the down readings in the still period, when the thrusters are off. Without any, it waits for two readings that agree within 10 cm. Without `--hold-height` it holds that starting height, at least 15 cm, through every restart. With it, the target moves from the start to that many metres above the floor at 10 cm/s.
 
 Only the vertical thrusters T3, T4 and T5 run. They hold roll and pitch, and a PID loop sets their combined vertical push. They cannot turn the vehicle, so heading drifts.
 
@@ -524,15 +524,15 @@ A reading more than 15 cm from the estimate is dropped. The limit grows by 10 cm
 
 With no accepted reading, it carries on in stages:
 - under 2 s: the estimate runs on the IMU, and nothing else changes;
-- 2 to 10 s: the speed estimate leaks back to zero over 3 s, so the hold resists rising and sinking but drifts slowly;
+- 2 to 10 s: no height correction, because the IMU height drifts too fast under thrust (40 cm in 6 s on 2026-12-07). The push is the learned buoyancy push plus damping of the IMU vertical speed, which leaks to zero over 2 s;
 - over 10 s: no height control, only level and the learned buoyancy push.
 
-When readings return after 10 s, the estimate and the target restart at the sonar height. The sonar never aborts the hold. The IMU, ESP32, overrun and leak checks do.
+When readings return after 10 s, two that agree within 10 cm restart the estimate at the sonar height, and the target eases from there back to the goal at 10 cm/s. The sonar never aborts the hold. The IMU, ESP32, overrun and leak checks do.
 
 The PID loop:
 
 - P: `--height-kp`, default 2.5 N per metre of height error.
-- I: `--height-ki`, default 0.3 N per metre-second. The integral is the push that cancels buoyancy. It starts at `--buoyancy`, default 0 N for the neutral vehicle, and stays within 0.3 N, or within the `--buoyancy` value if that is larger. It stops growing while the push is at a limit.
+- I: `--height-ki`, default 0.3 N per metre-second. The integral is the push that cancels buoyancy. It starts at `--buoyancy`, default 0 N for the neutral vehicle, and stays within 0.8 N, or within the `--buoyancy` value if that is larger. The cap was 0.3 N until the 2026-12-07 run reached it while still sinking. It stops growing while the push is at a limit.
 - D: `--height-kd`, default 2.0 N per m/s of estimated vertical speed.
 
 The push is limited to 1.4 N up and 1 N down, and holding level keeps priority over it. The log has:
@@ -545,6 +545,10 @@ The push is limited to 1.4 N up and 1 N down, and holding level keeps priority o
 Checked on the Mac against a scripted IMU and sonar, with no physics. The script included a 20 cm rise, a 5 cm bob, a 0.02 g bias, one bad reading, a 4 s and a 13 s dropout, and a 30 cm floor drop. The estimate stayed within 0.4 cm (median) while the sonar worked and within 14 cm through the 4 s gap. The bad reading was dropped. The floor drop restarted the estimate. The push was always toward the target. How well the thrusters hold height is untested until the tank.
 
 Before 2026-12-07, `--mode height` used the down sonar alone: speed from differences between readings, buoyancy starting at `hydro.net_buoyancy_N`, and an abort after 2 s with no reading. That class, `HeightHold`, is still in `supervisor.py` but no option starts it.
+
+Tank runs on 2026-12-07, down sonar S2 (ESP32 sensor 2), S3 facing a side, S1 never replying:
+- First run: drove to the floor. T5 ran backwards (polarity 1, now -1), and `--down-sensor 3` read a wall 6 cm away.
+- Second run: T5 fixed, all thruster effects the right sign. It sank from about 1.0 m to 0.6 m in 30 s. S2 gave 27 valid readings in 45 s and none from 12 s to 24.6 s, with the thrusters off for part of that; S3 kept reading. The hold waited 10 s for a first reading, took a 2.34 m reading among 0.80 m ones as its start, and pushed on an IMU height that fell 45 cm in 6 s while the sonar showed 11 cm. Roll levelling took most of the thrust: T4 gave about a quarter of T3's roll effect per newton, so T3 pushed down, and T3-T5 together gave 0.35 N of lift at the 50% cap against 1.0-1.4 N asked. The buoyancy integral reached its 0.3 N cap. The start from still readings, the two-reading confirmation, damping only when blind, the 0.8 N cap and the fixed goal came from this run; replaying its log through the new code starts at 1.01 m, ignores the 2.34 m reading and pushes up as it sinks.
 
 **Height hold without sonar.** Add `--no-sonar` to the height hold to run it on the IMU alone:
 
