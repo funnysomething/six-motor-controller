@@ -19,6 +19,29 @@ def socket_path(pid=None):
     return os.path.join(tempfile.gettempdir(), f"controlsd-vision-{os.getpid() if pid is None else pid}.sock")
 
 
+def phase_path(pid=None):
+    """File where controlsd writes its phase for the camera runner to draw on the video."""
+    return os.path.join(tempfile.gettempdir(), f"controlsd-phase-{os.getpid() if pid is None else pid}.txt")
+
+
+def write_phase(path, text):
+    """Replace the phase file in one step, so the runner never reads half a line. Never raises."""
+    try:
+        with open(path + ".tmp", "w") as handle:
+            handle.write(text)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass
+
+
+def read_phase(path):
+    try:
+        with open(path) as handle:
+            return handle.read(200).strip()
+    except OSError:
+        return ""
+
+
 def frame_message(t_mono, frame_size, tracked, network_output):
     """The datagram for one frame, from the runner's statue tracks: [(blob, track)]."""
     return json.dumps(dict(

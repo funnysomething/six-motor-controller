@@ -136,6 +136,17 @@ class VisionRecorderTest(unittest.TestCase):
             self.assertIn("already exists", err.getvalue())
             self.assertEqual(Path(directory, "run-vision.mp4").read_text(), "old")
 
+    def test_phase_file_reaches_the_runner_and_reads_back(self):
+        from raspberry_pi.stabilization.runtime.vision_link import read_phase, write_phase
+        self.assertNotIn("--phase-file", VisionRecorder("x.jsonl").command())
+        command = VisionRecorder("x.jsonl", phase_file="/tmp/p.txt").command()
+        self.assertEqual(command[command.index("--phase-file") + 1], "/tmp/p.txt")
+        path = os.path.join(tempfile.mkdtemp(), "phase.txt")
+        self.assertEqual(read_phase(path), "")  # not written yet: nothing drawn
+        write_phase(path, "SCAN sweep left to 45 deg")
+        self.assertEqual(read_phase(path), "SCAN sweep left to 45 deg")
+        write_phase(os.path.join(path, "no", "dir"), "x")  # never raises
+
     def test_publish_path_reaches_the_runner(self):
         self.assertNotIn("--publish", VisionRecorder("x.jsonl").command())
         command = VisionRecorder("x.jsonl", publish="/tmp/v.sock").command()
@@ -205,7 +216,7 @@ class Fakes:
                 pass
 
         class RuntimeStub:
-            def __init__(self, params, imu, output, mission, log=None):
+            def __init__(self, params, imu, output, mission, log=None, phase_file=None):
                 self.mission = mission
 
             def handle_command(self, command, now):
@@ -249,7 +260,7 @@ class Fakes:
             stack.enter_context(patch.dict("sys.modules", self.modules()))
             stack.enter_context(patch.object(vision_recorder, "LAUNCHER", self.launcher))
             stack.enter_context(patch.object(VisionRecorder.__init__, "__defaults__",
-                                             (True, self.launcher, 10, None, None)))
+                                             (True, self.launcher, 10, None, None, None)))
             stack.enter_context(patch.object(controlsd, "start_vision", start_vision))
             stack.enter_context(patch.object(controlsd, "Runtime", RuntimeStub))
             stack.enter_context(patch.object(controlsd, "CommandServer", Server))

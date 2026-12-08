@@ -150,7 +150,8 @@ TANK = dict(plant_hydro=dict(i_eff=[0.029, 0.070, 0.04], ang_drag_lin=[0.08, 0.1
 def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=500,
                  hold_seconds=300.0, plant_hydro=None, gyro_noise=0.002, yaw_drift_Nm=0.0, bench=True,
                  scan_lift=ApproachPlan.scan_lift_N, any_statue=False, plant_motor=None,
-                 min_push=ApproachPlan.min_push_N, motor_start_pct=0.0, **camera):
+                 min_push=ApproachPlan.min_push_N, motor_start_pct=0.0, yaw_sign=1.0, swap_t1_t2=False,
+                 phase_file=None, **camera):
     """The mission through controlsd's Runtime and the plant. Returns (mission, camera, plant, log lines)."""
     wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
     params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
@@ -163,7 +164,7 @@ def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0
     args = argparse.Namespace(mode="statue", no_sonar=False, attitude_bandwidth=None, hold_height=None,
                               hold_seconds=hold_seconds, start_delay=1.0, push_down=0.0, push_up=0.0, still_seconds=2.0,
                               buoyancy=None, camera_focal=ApproachPlan.focal_px, vision_inbox=cam,
-                              scan_lift=scan_lift, any_statue=any_statue, min_push=min_push)
+                              scan_lift=scan_lift, any_statue=any_statue, min_push=min_push, yaw_sign=yaw_sign)
     mission = controlsd.build_mission(params, args)
     if bench:  # controlsd reads the bias on the bench while the camera loads
         mission.bench_bias = plant.gyro_bias.copy()
@@ -174,7 +175,7 @@ def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0
     imu = PlantImu(plant)
     imu.read_motion = lambda: plant.imu(gyro_noise=gyro_noise)
     plant.external_torque_b = np.array([0.0, 0.0, yaw_drift_Nm])  # a steady push that turns it, like the tank
-    runtime = Runtime(params, imu, output, mission, clock=clock, sleep=clock.sleep, log=log)
+    runtime = Runtime(params, imu, output, mission, clock=clock, sleep=clock.sleep, log=log, phase_file=phase_file)
     runtime.handle_command("arm", clock.now)
     active = []
     original = plant.set_percents
@@ -182,7 +183,10 @@ def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0
     def watch(percents):
         active.append(sum(1 for p in percents if p))
         # A motor that does not start below motor_start_pct PWM, and gives its usual thrust above it.
-        original([0.0 if abs(p) < motor_start_pct else p for p in percents])
+        percents = [0.0 if abs(p) < motor_start_pct else p for p in percents]
+        if swap_t1_t2:  # T1 and T2 on each other's outputs (opposite polarity): turning reversed, forward kept
+            percents = [-percents[1], -percents[0]] + list(percents[2:])
+        original(percents)
 
     plant.set_percents = watch
     with contextlib.redirect_stdout(io.StringIO()):
@@ -245,6 +249,41 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertGreater(min(offsets), -10)  # without pulses: no turn to port
         self.assertLess(-plant.p[2], 0.1)  # and no lift
         self.assertLessEqual(most, 3)
+
+    def test_t1_and_t2_wired_the_other_way_round_is_caught(self):
+        # 2026-12-08 16:06: a push to starboard turned it to port, so braking spun it up to 44 deg/s.
+        mission, _, _, lines, most, _ = run_approach(yaw_deg=30.0, swap_t1_t2=True, **TANK)
+        self.assertTrue(mission.touched, mission.reason)
+        self.assertEqual(lines[-1]["yaw_sign_flips"], 1)
+        self.assertEqual(lines[-1]["yaw_sign"], -1)
+        moving = [abs(line["yaw_rate_dps"]) for line in lines if line["statue_phase"] in (SCAN, APPROACH, LOST)]
+        self.assertLess(max(moving), 25)
+        mission, _, _, lines, _, _ = run_approach(yaw_deg=30.0, swap_t1_t2=True, yaw_sign=-1.0, **TANK)
+        self.assertTrue(mission.touched, mission.reason)
+        self.assertEqual(lines[-1]["yaw_sign_flips"], 0)  # told at the start: nothing to catch
+        _, _, _, lines, _, _ = run_approach(yaw_deg=30.0, **TANK)
+        self.assertEqual(lines[-1]["yaw_sign_flips"], 0)  # wired right: never flips
+        self.assertLessEqual(most, 3)
+
+    def test_phase_written_for_the_video(self):
+        path = os.path.join(tempfile.mkdtemp(), "phase.txt")
+        seen = set()
+        import raspberry_pi.stabilization.runtime.vision_link as link
+        original = link.write_phase
+
+        def record(p, text):
+            seen.add(text)
+            original(p, text)
+
+        link.write_phase = record
+        try:
+            run_approach(yaw_deg=60.0, phase_file=path, **TANK)
+        finally:
+            link.write_phase = original
+        self.assertIn("SCAN look", seen)
+        self.assertTrue(any(t.startswith("SCAN sweep right to 45") for t in seen), seen)
+        self.assertTrue(any(t.startswith("APPROACH") for t in seen), seen)
+        self.assertIn("DONE", seen)
 
     def test_pulses_average_to_the_push_asked_for(self):
         from raspberry_pi.stabilization.statue_approach import Pulser

@@ -130,6 +130,15 @@ class ApproachPlan:
     min_push_N: float = 0.1
     pulse_s: float = 0.15  # a 0.15 s yaw pulse changes the turn rate about 3 deg/s
     yaw_arm_m: float = 0.103  # T1 and T2 either side of the centre: torque = 2 * push * arm
+    # On 2026-12-08 at 16:06 a push to starboard turned the vehicle to port, the reverse of the 12-07
+    # dof_check with the same PWM, so braking a slow turn spun it up to 44 deg/s. yaw_sign multiplies every
+    # turning push. The mission also checks it: if over sign_window_s the turning push it sent adds up to
+    # more than sign_impulse_Nms and the turn rate moved more than sign_dps the other way, it flips the sign.
+    yaw_sign: float = 1.0
+    check_yaw_sign: bool = True
+    sign_window_s: float = 1.5
+    sign_impulse_Nms: float = 0.015  # about 0.6 s of pulse-level push; on 12-07 that is +12 deg/s
+    sign_dps: float = 6.0
     buoyancy_N: float = 0.0  # net buoyancy, positive floats: a steady push down of this much
     # The vehicle sank slowly while sweeping on 2026-12-08. Lifting needs T3-T5 together, and turning needs
     # T1 and T2, more than the 3 thrusters allowed at once, so the sweep lifts in bursts: every
@@ -214,7 +223,7 @@ class Pulser:
         return 0.0
 
 
-BENCH_STILL_STD = 0.01  # rad/s: sitting on a bench; handling it is far more
+BENCH_STILL_STD = 0.02  # rad/s, about 1 deg/s: on a bench with the fan on; handling it is far more
 BENCH_WINDOW = 300  # samples, about 3 s at 100 Hz
 
 
@@ -300,6 +309,9 @@ class StatueApproach:
         self.surge_pulse = Pulser(2 * p.min_push_N, p.pulse_s)  # T1 and T2
         self.heave_pulse = Pulser(3 * p.min_push_N, p.pulse_s)  # T3-T5
         self.yaw_sent = self.surge_sent = self.heave_sent = 0.0
+        self.yaw_sign = p.yaw_sign
+        self.sign_history = deque()  # (time, push sent before the sign, rate)
+        self.sign_flips = 0
         self.bench_bias = None  # set by controlsd from BenchGyro, body axes
         self.bias_source = None
 
@@ -325,6 +337,25 @@ class StatueApproach:
             self.gyro_samples.append(np.asarray(gyro_rad_s, dtype=float))
             self.accel_samples.append(np.asarray(accel_g, dtype=float))
 
+    def phase_text(self):
+        """One line for the camera video: the phase and what it is doing in it."""
+        text = self.mode
+        if self.mode == SCAN and self.scan_stage:
+            if self.scan_stage == "sweep":
+                side, width = self._leg_goal()
+                text += f" sweep {'right' if side > 0 else 'left'} to {math.degrees(width):.0f} deg"
+            else:
+                text += f" {self.scan_stage}"
+        elif self.mode == APPROACH:
+            text += " heave" if self.heaving_since is not None else (" forward" if self.surge else " turn")
+        elif self.mode == START_DELAY:
+            text += " put it in the water"
+        if self.paused:
+            text += f" | paused: {self.paused}"
+        if self.sign_flips:
+            text += " | yaw sign flipped"
+        return text
+
     def log_fields(self):
         s = self.sighting
         deg = lambda v: None if v is None else round(math.degrees(v), 2)
@@ -343,7 +374,7 @@ class StatueApproach:
             heave_N=round(self.heave, 3), heaving=self.heaving_since is not None,
             yaw_rate_dps=round(math.degrees(self.rate), 2), yaw_rate_raw_dps=round(math.degrees(self.raw_rate), 2), yaw_rate_ref_dps=round(math.degrees(self.rate_ref), 2),
             yaw_torque_Nm=round(self.yaw_torque, 4), yaw_sent_Nm=round(self.yaw_sent, 4),
-            surge_sent_N=round(self.surge_sent, 3), heave_sent_N=round(self.heave_sent, 3), braking=self.braking, gyro_bias_source=self.bias_source)
+            surge_sent_N=round(self.surge_sent, 3), yaw_sign=self.yaw_sign, yaw_sign_flips=self.sign_flips, heave_sent_N=round(self.heave_sent, 3), braking=self.braking, gyro_bias_source=self.bias_source)
 
     def step(self, now, health):
         plan = self.plan
@@ -582,11 +613,38 @@ class StatueApproach:
         stab.target = Target(yaw=stab.attitude.yaw, hold_yaw=False)
         torque = self._yaw_torque(now, rate_ref)
         self.surge, self.heave = surge, 0.0
-        self.yaw_sent = self.yaw_pulse(now, torque)
+        wanted = self.yaw_pulse(now, torque)
+        self.yaw_sent = self.yaw_sign * wanted
         self.surge_sent = self.surge_pulse(now, surge)
+        if surge or self.surge_sent or self.mode not in (SCAN, APPROACH, LOST):
+            self.sign_history.clear()  # a forward push on T1 and T2 can turn it too: judge turns alone
+        else:
+            self._check_yaw_sign(now, wanted)
         self.heave_sent = 0.0  # the lift's sum is kept for the next burst
         # Body X forward, Z down: a positive buoyancy needs a downward (positive Z) push.
         return np.array([self.surge_sent, 0.0, self.plan.buoyancy_N, 0, 0, self.yaw_sent])
+
+    def _check_yaw_sign(self, now, wanted):
+        """Flip yaw_sign when the turning pushes sent turn the vehicle the other way."""
+        plan = self.plan
+        history = self.sign_history
+        history.append((now, wanted, self.rate))
+        while history and now - history[0][0] > plan.sign_window_s:
+            history.popleft()
+        if not plan.check_yaw_sign or len(history) < 10 or now - history[0][0] < 0.8 * plan.sign_window_s:
+            return
+        impulse = sum(w * (b[0] - a[0]) for a, b in zip(history, list(history)[1:]) for w in (a[1],))
+        change = history[-1][2] - history[0][2]
+        if abs(impulse) > plan.sign_impulse_Nms and change * impulse < 0 \
+                and abs(change) > math.radians(plan.sign_dps):
+            self.yaw_sign = -self.yaw_sign
+            self.sign_flips += 1
+            self.yaw_integral = 0.0
+            history.clear()
+            self.reason = (f"turning push had the wrong sign (turn rate moved {math.degrees(change):+.0f} deg/s "
+                           f"against it): yaw sign now {self.yaw_sign:+.0f}")
+            print(f"WARNING: {self.reason}. Check the T1 and T2 wiring; --yaw-sign "
+                  f"{self.yaw_sign:+.0f} sets it from the start.", flush=True)
 
     def _vertical(self, now, down_N):
         """Level and heave on T3-T5 alone; T1 and T2 off, so the vehicle coasts in yaw."""
@@ -600,6 +658,7 @@ class StatueApproach:
         self.last_control = now
         self.surge, self.heave = 0.0, down_N
         self.yaw_sent = self.surge_sent = 0.0
+        self._check_yaw_sign(now, 0.0)  # no turning push while it heaves
         self.heave_sent = self.heave_pulse(now, down_N + self.plan.buoyancy_N)
         return np.array([0.0, 0.0, self.heave_sent, 0, 0, 0])
 

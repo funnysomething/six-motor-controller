@@ -46,8 +46,10 @@ SONAR_FRESH_S = 1.0
 class Runtime:
     """The control loop, independent of real hardware so tests can drive it."""
 
-    def __init__(self, params, imu, output, mission, clock=time.monotonic, sleep=time.sleep, log=None):
+    def __init__(self, params, imu, output, mission, clock=time.monotonic, sleep=time.sleep, log=None,
+                 phase_file=None):
         self.params = params
+        self.phase_file, self.phase_text = phase_file, None  # the phase drawn on the camera video
         self.imu = imu
         self.output = output
         self.mission = mission
@@ -190,6 +192,12 @@ class Runtime:
             imu_errors=self.imu_errors, link_misses=self.output.link.misses_in_row,
             firmware_status=self.output.link.version, overruns=self.overruns_total,
             pressure_rise_hPa=round(health.enclosure_pressure_rise_hPa, 2))
+        if self.phase_file is not None:
+            text = mission.phase_text() if hasattr(mission, "phase_text") else mission.mode
+            if text != self.phase_text:  # written only when it changes
+                from .vision_link import write_phase
+                write_phase(self.phase_file, text)
+                self.phase_text = text
         info = getattr(mission, "last_info", None)
         snapshot.update(
             gyro_dps=None if self.last_gyro is None else [round(math.degrees(v), 2) for v in self.last_gyro],
@@ -341,7 +349,8 @@ def build_mission(params, args):
         return StatueApproach(stab, args.vision_inbox, ApproachPlan(
             start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
             buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy, focal_px=args.camera_focal,
-            scan_lift_N=args.scan_lift, any_statue=args.any_statue, min_push_N=args.min_push))
+            scan_lift_N=args.scan_lift, any_statue=args.any_statue, min_push_N=args.min_push,
+            yaw_sign=args.yaw_sign))
     if args.mode == "edges":
         return TankEdges(stab, start_delay_s=args.start_delay, still_s=plan.surface_cal_s, speed_m_s=args.speed,
                          floor_m=args.floor_standoff, front_m=args.front_standoff, left_m=args.left_standoff,
@@ -372,7 +381,8 @@ def start_vision(args):
     from .vision_recorder import VisionRecorder
     stem = args.log or time.strftime(f"logs/{args.mode}-%Y%m%d-%H%M%S.jsonl")
     inbox = getattr(args, "vision_inbox", None)
-    return VisionRecorder(stem, hoop=not args.vision_no_hoop, publish=inbox.path if inbox else None).start()
+    return VisionRecorder(stem, hoop=not args.vision_no_hoop, publish=inbox.path if inbox else None,
+                          phase_file=getattr(args, "phase_file", None)).start()
 
 
 def detach(argv, args):
@@ -518,6 +528,10 @@ def main(argv=None):
     parser.add_argument("--any-statue", action="store_true",
                         help="statue mode: ignore the reflection detection and steer to the first statue the "
                              "camera sees, keeping that one while it is in view")
+    parser.add_argument("--yaw-sign", type=float, choices=(1.0, -1.0), default=1.0,
+                        help="statue mode: -1 reverses every turning push, for T1 and T2 wired the other way "
+                             "round. The run also flips it on its own when a push turns the vehicle the "
+                             "wrong way, and prints a warning")
     parser.add_argument("--min-push", type=float, default=ApproachPlan.min_push_N,
                         help=f"statue mode: smallest push per thruster in newtons; smaller pushes go out as "
                              f"pulses of this size (default {ApproachPlan.min_push_N:g}, about 29%% PWM, the "
@@ -702,6 +716,10 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, stop_on_term)
     pwm_map = mc.parse_pwm_map(args.pwm_map) if args.pwm_map else mc.DEFAULT_PWM_MAP
     args.vision_inbox = None
+    from .vision_link import phase_path, write_phase
+    args.phase_file = None if args.no_vision else phase_path()
+    if args.phase_file:
+        write_phase(args.phase_file, "waiting for the thrusters")
     if args.mode == "statue":
         from .vision_link import Inbox
         args.vision_inbox = Inbox()
@@ -765,7 +783,7 @@ def main(argv=None):
             imu = FastImu(bus)
             for group, error in imu.optional_error.items():
                 print(f"{group} unavailable: {error}", file=sys.stderr)
-            runtime = Runtime(params, imu, output, mission, log=log)
+            runtime = Runtime(params, imu, output, mission, log=log, phase_file=args.phase_file)
             if args.live:
                 runtime.live_print_every = 0.5
             if args.auto_arm:

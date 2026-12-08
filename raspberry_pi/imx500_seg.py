@@ -44,6 +44,7 @@ def parse_args(argv=None):
     parser.add_argument('--focal', type=float, default=965.,
                         help='pixels at 1280 wide; nominal lens value, not an underwater calibration')
     parser.add_argument('--video', type=Path, help='optional annotated .mp4 (costs Pi CPU)')
+    parser.add_argument('--phase-file', help='text file with controlsd\'s phase, drawn on every video frame')
     parser.add_argument('--publish', help='Unix datagram socket to send each frame\'s statue tracks to '
                                           '(controlsd --mode statue sets it)')
     parser.add_argument('--watch-pid', type=int,
@@ -277,6 +278,8 @@ def run(args):
     if args.publish:
         from raspberry_pi.stabilization.runtime.vision_link import Sender, frame_message
         sender = Sender(args.publish)
+    if args.phase_file:
+        from raspberry_pi.stabilization.runtime.vision_link import read_phase
     print('Loading the network into the IMX500; the first load can take minutes.', flush=True)
     imx500.show_network_fw_progress_bar()
     camera.start()
@@ -340,6 +343,11 @@ def run(args):
                     # Run time on every frame: the video plays at --fps even when the Pi records fewer.
                     cv2.putText(view, f't {begin + t:.2f} s  run {t:6.2f} s', (12, args.height - 16), 0, .8,
                                 (255, 255, 255), 2)
+                    if args.phase_file:  # controlsd's phase, read every frame: it changes at any step
+                        phase = read_phase(args.phase_file)
+                        if phase:
+                            cv2.putText(view, phase, (12, 36), 0, 1.0, (0, 0, 0), 5)
+                            cv2.putText(view, phase, (12, 36), 0, 1.0, (0, 255, 255), 2)
                     writer.write(view)
                     timing['video_ms'] = (time.perf_counter() - started) * 1e3
                 state = record(found, tracked, hoop, timing, t, metadata.get('SensorTimestamp', 0), hoop_t)

@@ -25,9 +25,11 @@ def paths_for(log_path):
 
 
 class VisionRecorder:
-    def __init__(self, log_path, hoop=True, launcher=LAUNCHER, niceness=10, watch_pid=None, publish=None):
+    def __init__(self, log_path, hoop=True, launcher=LAUNCHER, niceness=10, watch_pid=None, publish=None,
+                 phase_file=None):
         self.paths = paths_for(log_path)
         self.publish = publish  # socket path for live statue tracks, or None to record only
+        self.phase_file = phase_file  # controlsd's phase, drawn on the video, or None
         self.hoop, self.launcher, self.niceness = hoop, Path(launcher), niceness
         self.watch_pid = os.getpid() if watch_pid is None else watch_pid
         self.process = None
@@ -36,6 +38,7 @@ class VisionRecorder:
         command = ["nice", "-n", str(self.niceness), str(self.launcher), "--log", self.paths["log"],
                    "--video", self.paths["video"], "--seconds", str(MAX_SECONDS), "--watch-pid", str(self.watch_pid)]
         command += ["--publish", self.publish] if self.publish else []
+        command += ["--phase-file", self.phase_file] if self.phase_file else []
         return command + (["--hoop"] if self.hoop else [])
 
     def start(self):
