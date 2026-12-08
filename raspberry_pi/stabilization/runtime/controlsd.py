@@ -433,7 +433,8 @@ def main(argv=None):
     parser.add_argument("--max-active", type=int, choices=range(1, 7), metavar="1-6",
                         help="most thrusters running at once for this run (default control.max_active_thrusters, 3)")
     parser.add_argument("--hold-seconds", type=float,
-                        help="run length (default 60; statue mode: 180, its time limit from the first camera frame)")
+                        help="run length (default 60; statue mode: 180, the navigation time after the camera starts, "
+                             "the start delay and the still period)")
     parser.add_argument("--camera-focal", type=float, default=ApproachPlan.focal_px,
                         help=f"statue mode: camera focal length in pixels at 1280 wide, in water "
                              f"(default {ApproachPlan.focal_px:g}: the 965 px lens value times 1.33)")

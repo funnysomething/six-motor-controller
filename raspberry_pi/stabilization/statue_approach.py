@@ -3,9 +3,10 @@
 The camera runner sends each frame's statue tracks (runtime/vision_link.py). This mission turns them into a
 heading and a depth correction. It never uses the sonars. Phases:
 
-    START_DELAY  time to put the vehicle in the water, thrusters off
-    SURFACE_CAL  still: gyro bias and level, thrusters off
-    WAIT_VISION  thrusters off until the first camera message (the network takes ~45 s to load after boot)
+    WAIT_VISION  thrusters off until the first camera frame: the network takes ~45 s to load after boot.
+                 Keep the vehicle out of the water; the video starts here.
+    START_DELAY  camera recording: time to put the vehicle in the water, thrusters off
+    SURFACE_CAL  still: gyro bias and level, thrusters off. Navigation starts after it; run_s counts from here.
     SCAN         hold level and turn slowly on the spot. After each full turn with nothing seen, SINK.
     SINK         level, push down for a few seconds on T3-T5, then SCAN again
     APPROACH     turn toward the statue; push forward on T1 and T2 when it is near the image centre.
@@ -47,8 +48,8 @@ ACTIVE = (SCAN, SINK, APPROACH, LOST, TOUCH, BACK_OFF)
 class ApproachPlan:
     start_delay_s: float = 10.0
     still_s: float = 5.0
-    run_s: float = 180.0  # from the first camera message to giving up
-    vision_wait_s: float = 150.0  # first message after the still period
+    run_s: float = 180.0  # navigation time: from the end of the still period to giving up
+    vision_wait_s: float = 300.0  # from arming to the first camera frame (a first load can take minutes)
     vision_gap_s: float = 2.0  # no message this long while moving: stop
     focal_px: float = 1283.0  # at 1280 wide: the 965 px lens value times 1.33 for water behind a flat port
     scan_rate_dps: float = 15.0
@@ -121,6 +122,7 @@ class StatueApproach:
         self.controlling = False
         self.headings = deque()  # (time, yaw) at every control step, for the frame-time lookup
         self.first_message_at = self.last_message_at = None
+        self.navigation_started_at = None
         self.messages = 0
         self.seen = deque(maxlen=5)  # True per message with a statue in it
         self.sighting = None  # latest
@@ -142,8 +144,8 @@ class StatueApproach:
 
     def arm(self, now):
         if self.mode == DISARMED:
-            self._enter(START_DELAY, now, f"statue approach after {self.plan.start_delay_s:g} s; "
-                                          "put the vehicle in the water")
+            self._enter(WAIT_VISION, now, "waiting for the camera to start recording; "
+                                          "keep the vehicle out of the water")
 
     def abort(self, now, reason):
         if self.mode != ABORT:
@@ -178,21 +180,22 @@ class StatueApproach:
                 self.abort(now, fault)
         self._read_vision(now)
         elapsed = now - self.mode_since
-        if self.mode == START_DELAY and elapsed >= plan.start_delay_s:
+        if self.mode == WAIT_VISION:
+            if self.first_message_at is not None:
+                self._enter(START_DELAY, now, f"camera recording: put the vehicle in the water now; "
+                                              f"navigation starts in {plan.start_delay_s + plan.still_s:g} s")
+            elif elapsed >= plan.vision_wait_s:
+                self.abort(now, f"no camera frame in {plan.vision_wait_s:g} s: see the -vision.out file")
+        elif self.mode == START_DELAY and elapsed >= plan.start_delay_s:
             self.gyro_samples, self.accel_samples = [], []
             self.settle_since = now
             self._enter(SURFACE_CAL, now, "settling: thrusters off, measuring gyro bias")
         elif self.mode == SURFACE_CAL and elapsed >= plan.still_s:
             self._finish_settling(now)
-        elif self.mode == WAIT_VISION:
-            if self.first_message_at is not None:
-                self._start_scan(now, self.scan_dir, "camera running: scanning for the statue")
-            elif elapsed >= plan.vision_wait_s:
-                self.abort(now, f"no camera messages in {plan.vision_wait_s:g} s: see the -vision.out file")
         if self.mode in ACTIVE:
             if now - self.last_message_at > plan.vision_gap_s:
                 self.abort(now, f"camera messages stopped for {plan.vision_gap_s:g} s: thrusters off")
-            elif now - self.first_message_at > plan.run_s and self.mode not in (TOUCH, BACK_OFF):
+            elif now - self.navigation_started_at > plan.run_s and self.mode not in (TOUCH, BACK_OFF):
                 self._enter(DONE, now, f"time limit {plan.run_s:g} s: statue not touched")
         self._remember_heading(now)
         if self.mode not in ACTIVE:
@@ -232,8 +235,9 @@ class StatueApproach:
         stab.cancel_buoyancy_force = False
         stab.buoyancy_feedforward = bool(stab.params["hydro"].get("verified"))
         self.headings.clear()
-        self._enter(WAIT_VISION, now, "settled; waiting for the camera" +
-                    (f" (still moving after {MAX_SETTLE_S:g} s; bias taken anyway)" if moving else ""))
+        self.navigation_started_at = now
+        self._start_scan(now, self.scan_dir, f"settled; navigating for up to {self.plan.run_s:g} s" +
+                         (f" (still moving after {MAX_SETTLE_S:g} s; bias taken anyway)" if moving else ""))
 
     # Vision ------------------------------------------------------------------------------
 

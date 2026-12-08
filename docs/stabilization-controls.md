@@ -695,19 +695,19 @@ Next to the run's log, for example `logs/seq-dof_check-<time>.jsonl`, it writes 
 
 **Find and touch the statue with the camera.** `--mode statue` uses the live camera to find the Testudo statue, steer to it and touch it, with no link in the water:
 
-    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode statue --detach
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode statue --hold-seconds 120 --detach
 
 It needs the IMU calibration and the motor map, and the vehicle balanced and close to neutral. It never uses the sonars. The camera runner sends each frame's statue tracks to `controlsd` over a Unix datagram socket, and the mission reads them at every control step. The run goes through these phases:
 
-1. START_DELAY, 10 s, and SURFACE_CAL, 5 s: thrusters off, gyro bias and level measured.
-2. WAIT_VISION: thrusters off until the first camera message. The network takes about 45 s to load after boot. With no message in 150 s it stops.
+1. WAIT_VISION: thrusters off until the camera's first frame, which is when the video starts. Keep the vehicle out of the water. The network takes about 45 s to load after boot. With no frame in 300 s it stops.
+2. START_DELAY, 10 s (`--start-delay`): the camera is recording; put the vehicle in the water. SURFACE_CAL, 5 s: thrusters off, gyro bias and level measured. `--hold-seconds` counts from the end of this still period.
 3. SCAN: it holds level and turns on the spot at 15 deg/s. After each full turn with nothing seen it SINKs, pushing 0.3 N down on T3-T5 for 3 s, and scans again. After 3 turns it stops with "statue not found".
 4. APPROACH: it turns toward the statue. It pushes forward with up to 0.3 N on T1 and T2 together, but only while the heading error is under 12 deg, and less as the statue grows in the frame. When the statue sits more than 10 deg above or below the image centre, it stops and heaves on T3-T5 until the statue is within 4 deg.
 5. LOST: no statue for 1.5 s. It holds the last heading for 2 s, then scans, turning first toward the side where it last saw the statue.
 6. TOUCH: once the statue fills 80% of the frame height, about 0.3 m away for a 25 cm statue, it pushes forward with 0.25 N for 6 s. Nothing senses contact, so the push is timed.
 7. BACK_OFF: 0.3 N reverse for 2.5 s, then DONE: thrusters off and `controlsd` exits.
 
-Turning and pushing forward use T1 and T2, with T3-T5 only for level. Heave uses T3-T5 alone. The two never run together, so the run stays within 3 thrusters at once. It stops with the thrusters off if camera messages stop for 2 s, after 180 s from the first camera message (`--hold-seconds` changes this), and on the usual IMU, ESP32, overrun, leak and 45 deg tilt checks. `--no-vision` is refused in this mode. `--buoyancy N` adds a steady push down for a vehicle that floats, or up for a negative value.
+Turning and pushing forward use T1 and T2, with T3-T5 only for level. Heave uses T3-T5 alone. The two never run together, so the run stays within 3 thrusters at once. It stops with the thrusters off if camera messages stop for 2 s, after 180 s of navigation (`--hold-seconds` changes this), and on the usual IMU, ESP32, overrun, leak and 45 deg tilt checks. `--no-vision` is refused in this mode. At the end, `controlsd` turns the thrusters off, closes its log, stops the camera so the video is saved, and exits. To see when the camera is recording, follow the run's output: `tail -f "$(ls -t logs/statue-*.out | grep -v vision | head -1)"` prints `START_DELAY: camera recording: put the vehicle in the water now`. `--buoyancy N` adds a steady push down for a vehicle that floats, or up for a negative value.
 
 The statue it steers to is a track the reflection pair rule marked real, or, when there is none, the largest track not marked as a reflection. A lone statue with no reflection in view stays undecided in the vision state, so waiting for "confirmed" would never start a run.
 

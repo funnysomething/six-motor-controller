@@ -90,12 +90,12 @@ class StatueCamera:
     """Pinhole camera on the plant, looking along body X; delivers frames late, like the real one."""
 
     def __init__(self, plant, clock, statue, size=(0.18, 0.25), focal=1283.0, fps=15.0, latency_s=0.12,
-                 offset=(0.2, 0.0, 0.0), stop_at=None):
+                 offset=(0.2, 0.0, 0.0), stop_at=None, start_at=0.0):
         self.plant, self.clock = plant, clock
         self.statue = None if statue is None else np.asarray(statue, float)
         self.size, self.focal, self.period, self.latency = size, focal, 1.0 / fps, latency_s
         self.offset = np.asarray(offset, float)
-        self.next_frame = clock.now
+        self.next_frame = clock.now + start_at  # the network loading after boot
         self.queue = []
         self.stop_at = None if stop_at is None else clock.now + stop_at  # seconds after the start
         self.closest_m = math.inf
@@ -131,7 +131,8 @@ class StatueCamera:
         return ready
 
 
-def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=260, **camera):
+def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=260,
+                 hold_seconds=180.0, **camera):
     """The mission through controlsd's Runtime and the plant. Returns (mission, camera, plant, log lines)."""
     wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
     params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
@@ -139,7 +140,7 @@ def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0
     clock = PlantClock(plant)
     cam = StatueCamera(plant, clock, statue, **camera)
     args = argparse.Namespace(mode="statue", no_sonar=False, attitude_bandwidth=None, hold_height=None,
-                              hold_seconds=180.0, start_delay=1.0, push_down=0.0, push_up=0.0, still_seconds=2.0,
+                              hold_seconds=hold_seconds, start_delay=1.0, push_down=0.0, push_up=0.0, still_seconds=2.0,
                               buoyancy=None, camera_focal=ApproachPlan.focal_px, vision_inbox=cam)
     mission = controlsd.build_mission(params, args)
     pins = [Pin() for _ in range(6)]
@@ -211,6 +212,17 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertIn("camera messages stopped", mission.reason)
         self.assertEqual(lines[-1]["thrusters_pct"], [0.0] * 6)
 
+    def test_countdown_waits_for_the_camera_and_the_limit_is_navigation_time(self):
+        mission, _, _, lines, _, _ = run_approach(statue=None, start_at=40.0, hold_seconds=20.0, seconds=120)
+        start = lines[0]["t"]
+        first = {}
+        for line in lines:
+            first.setdefault(line["statue_phase"], line["t"])
+        self.assertGreaterEqual(first["START_DELAY"] - start, 40.0)  # not before the first camera frame
+        self.assertTrue(all(line["thrusters_pct"] == [0.0] * 6 for line in lines if line["t"] < first[SCAN]))
+        self.assertIn("time limit 20 s", mission.reason)
+        self.assertAlmostEqual(first[DONE] - first[SCAN], 20.0, delta=0.1)
+
     def test_waits_for_the_camera_then_gives_up(self):
         plan = ApproachPlan(start_delay_s=0.0, still_s=0.1, vision_wait_s=1.0)
         params = P.make_params()
@@ -227,7 +239,7 @@ class ClosedLoopTest(unittest.TestCase):
             out = mission.step(i * 0.02, Health())
             self.assertEqual(out, [0.0] * 6)
         self.assertEqual(mission.mode, ABORT)
-        self.assertIn("no camera messages", mission.reason)
+        self.assertIn("no camera frame", mission.reason)
 
 
 class ControlsdArgumentsTest(unittest.TestCase):
