@@ -52,9 +52,11 @@ def decode(outputs, input_size, frame_size, conf=.4, names=CLASSES):
         # Same order as Ultralytics: upsample the logits, then keep only inside the box.
         mask = cv2.resize(logits[row], (out_w, out_h), interpolation=cv2.INTER_LINEAR) > 0  # sigmoid > 0.5
         box = (float(x0 * sx), float(y0 * sy), float(x1 * sx), float(y1 * sy))
-        crop = np.zeros_like(mask)
-        crop[int(box[1]):int(np.ceil(box[3])), int(box[0]):int(np.ceil(box[2]))] = True
-        mask &= crop
+        top, bottom, left, right = int(box[1]), int(np.ceil(box[3])), int(box[0]), int(np.ceil(box[2]))
+        mask[:top] = False
+        mask[bottom:] = False
+        mask[:, :left] = False
+        mask[:, right:] = False
         if mask.any():
             found.append(Detection(names[cls], float(scores[index]), box, mask))
     return sorted(found, key=lambda d: -d.score)
@@ -66,10 +68,17 @@ def largest_hoop(found, shape):
     if not regions['hoop_inside'] or not regions['hoop_opening']:
         return None
     inside = max(regions['hoop_inside'], key=lambda m: m.sum())
-    grown = cv2.dilate(inside.astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
+    # Grow the interior by 12 px, working only in its bounding box plus that margin: the same pixels as
+    # dilating the whole frame, since nothing outside the box can be reached.
+    rows, cols = np.flatnonzero(inside.any(1)), np.flatnonzero(inside.any(0))
     empty = np.zeros(shape, bool)
+    if not len(rows):  # an empty interior touches nothing
+        return inside, empty, empty
+    y0, x0 = max(int(rows[0]) - 12, 0), max(int(cols[0]) - 12, 0)
+    y1, x1 = int(rows[-1]) + 13, int(cols[-1]) + 13
+    grown = cv2.dilate(inside[y0:y1, x0:x1].astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
 
     def near(name):
-        return max((m for m in regions[name] if (m & grown).any()), key=lambda m: m.sum(), default=empty)
+        return max((m for m in regions[name] if (m[y0:y1, x0:x1] & grown).any()), key=lambda m: m.sum(), default=empty)
 
     return inside, near('hoop_outside'), near('hoop_opening')

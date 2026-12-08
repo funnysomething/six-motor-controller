@@ -30,7 +30,12 @@ from picamera2.devices import IMX500
 print(f"python ok: numpy {numpy.__version__}, opencv {cv2.__version__}")
 EOF
 if command -v rpicam-hello >/dev/null; then
-  rpicam-hello --list-cameras 2>&1 | grep -qi imx500 || fail "no IMX500 camera listed by rpicam-hello --list-cameras"
+  # Capture first: grep -q exiting early would SIGPIPE rpicam-hello and fail the pipe under pipefail.
+  cameras="$(rpicam-hello --list-cameras 2>&1 || true)"
+  if ! grep -qi imx500 <<<"$cameras"; then
+    fail "no IMX500 camera listed by rpicam-hello --list-cameras (is another program using it?)"
+    say "$cameras"
+  fi
 else
   fail "rpicam-hello not found: sudo apt install rpicam-apps"
 fi
@@ -46,13 +51,16 @@ if (( problems > 0 )); then
   exit 1
 fi
 say "Setup ok: $RPK"
-(( check_only )) && exit 0
+if (( check_only )); then exit 0; fi
 
 has_log=0
-for arg in "${args[@]+"${args[@]}"}"; do [[ "$arg" == "--log" ]] && has_log=1; done
-if (( ! has_log )); then
+for arg in "$@"; do
+  if [[ "$arg" == "--log" || "$arg" == --log=* ]]; then has_log=1; fi  # an if, not &&: set -e
+done
+if [[ "$has_log" == 0 ]]; then
   mkdir -p "$HOME/imx500-seg-logs"
   args+=(--log "$HOME/imx500-seg-logs/seg-$(date +%Y%m%dT%H%M%S).jsonl")
 fi
 cd "$ROOT"
-exec "$PYTHON" raspberry_pi/imx500_seg.py --model "$RPK" --labels "$MODEL_DIR/labels.txt" "${args[@]}"
+say "Starting the runner (Ctrl+C stops it)."
+exec "$PYTHON" raspberry_pi/imx500_seg.py --model "$RPK" --labels "$MODEL_DIR/labels.txt" ${args[@]+"${args[@]}"}

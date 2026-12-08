@@ -1,0 +1,75 @@
+{
+  "model": "testudo_training/runs/underwater_seg_trial_m8/weights/best.pt",
+  "split": "val",
+  "conf": 0.4,
+  "trial_only": true,
+  "masks_at_iou_50": {
+    "testudo": {
+      "found": 38,
+      "missed": 1,
+      "false": 2,
+      "recall": 0.974,
+      "precision": 0.95,
+      "median_iou": 0.972
+    },
+    "hoop_inside": {
+      "found": 19,
+      "missed": 5,
+      "false": 4,
+      "recall": 0.792,
+      "precision": 0.826,
+      "median_iou": 0.879
+    },
+    "hoop_outside": {
+      "found": 9,
+      "missed": 12,
+      "false": 1,
+      "recall": 0.429,
+      "precision": 0.9,
+      "median_iou": 0.0
+    },
+    "hoop_opening": {
+      "found": 16,
+      "missed": 7,
+      "false": 1,
+      "recall": 0.696,
+      "precision": 0.941,
+      "median_iou": 0.867
+    }
+  },
+  "statue_boxes_at_iou_50": {
+    "colour": {
+      "found": 39,
+      "missed": 0,
+      "false": 0,
+      "recall": 1.0,
+      "precision": 1.0
+    }
+  },
+  "empty_scenes": {
+    "frames": 13,
+    "model_frames_with_hoop": 0,
+    "model_frames_with_statue": 0,
+    "colour_frames": 0,
+    "baseline_frames": 0
+  },
+  "hoop_pose": {
+    "labelled_real_hoops": 18,
+    "regions_found": 16,
+    "started": 12,
+    "solver_accepted": 5,
+    "axis_valid": 2,
+    "axis_error_deg": [
+      4.6,
+      5.2,
+      10.3,
+      0.6,
+      3.3
+    ],
+    "axis_errors_over_10": 1,
+    "frames_without_hoop": 24,
+    "accepted_without_hoop": 0,
+    "axis_valid_without_hoop": 0
+  },
+  "note": "Statue counts include reflections. Pose errors are against clicked labels at an assumed focal length, not measured truth."
+}

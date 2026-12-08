@@ -9,6 +9,8 @@ JSON line per frame with timings. It never sends motor commands. See testudo_tra
 import argparse
 import json
 import math
+import multiprocessing
+from multiprocessing import shared_memory
 from pathlib import Path
 import signal
 import sys
@@ -36,6 +38,8 @@ def parse_args(argv=None):
     parser.add_argument('--seconds', type=float, default=60.)
     parser.add_argument('--conf', type=float, default=.4)
     parser.add_argument('--hoop', action='store_true', help='also run the hoop solver on the Pi CPU')
+    parser.add_argument('--hoop-inline', action='store_true',
+                        help='run the hoop solver in the camera loop instead of its own process (slower; for comparison)')
     parser.add_argument('--focal', type=float, default=965.,
                         help='pixels at 1280 wide; nominal lens value, not an underwater calibration')
     parser.add_argument('--video', type=Path, help='optional annotated .mp4 (costs Pi CPU)')
@@ -76,22 +80,138 @@ class Pipeline:
         hoop = None
         if self.hoops is not None:
             started = time.perf_counter()
-            start = None
-            if self.hoops.pose is None:
-                regions = largest_hoop([(d.name, d.mask, d.score) for d in found], image.shape[:2])
-                if regions is not None:
-                    from scripts.vision.hoop_init import start_pose
-                    start = start_pose(*regions, self.camera)
-            hoop = self.hoops.update(image, t, start[0] if start else None)
+            regions = hoop_regions(found, image.shape[:2]) if self.hoops.pose is None else None
+            hoop = update_hoop(self.hoops, image, t, regions)
             timing['hoop_ms'] = (time.perf_counter() - started) * 1e3
         return found, tracked, hoop, timing
 
 
-def record(found, tracked, hoop, timing, t, capture_ns):
+def hoop_regions(found, shape):
+    return largest_hoop([(d.name, d.mask, d.score) for d in found], shape)
+
+
+def update_hoop(tracker, image, t, regions):
+    """One HoopTracker step; regions (inside, outside, opening) seed acquisition while no hoop is followed."""
+    start = None
+    if tracker.pose is None and regions is not None:
+        from scripts.vision.hoop_init import start_pose
+        start = start_pose(*regions, tracker.camera)
+    return tracker.update(image, t, start[0] if start else None)
+
+
+def _hoop_child(connection, memory_name, frame_size, focal_1280, lock, fresh, stop):
+    """Child process: run HoopTracker on the newest frame the camera loop has written."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C stops the camera loop, which then stops this process
+    memory = shared_memory.SharedMemory(memory_name)
+    w, h = frame_size
+    shared_image = np.ndarray((h, w, 3), np.uint8, memory.buf)
+    shared_masks = np.ndarray((3, h, w), bool, memory.buf, offset=h * w * 3)
+    header = np.ndarray(2, np.float64, memory.buf, offset=h * w * 6)  # frame time, regions present
+    focal = focal_1280 * w / 1280
+    tracker = HoopTracker(Camera(focal, focal, w / 2, h / 2, frame_size), HoopModel())
+    try:
+        while not stop.is_set():
+            if not fresh.wait(.2):
+                continue
+            with lock:  # copy out, so the camera loop can write the next frame while this one is solved
+                image = shared_image.copy()
+                t, has_regions = float(header[0]), bool(header[1])
+                regions = tuple(shared_masks.copy()) if has_regions else None
+                fresh.clear()
+            started = time.perf_counter()
+            state = update_hoop(tracker, image, t, regions)
+            connection.send((t, state, tracker.pose is None, (time.perf_counter() - started) * 1e3))
+    finally:
+        del shared_image, shared_masks, header
+        memory.close()
+
+
+class HoopWorker:
+    """Runs the hoop tracker in its own process on the newest frame.
+
+    Inline, a slow hoop acquisition holds back the whole camera loop, so the statue rules run at the hoop's
+    rate. Here the camera loop writes every frame into shared memory, replacing any frame the hoop process has
+    not started, and the hoop process takes the newest one the moment it finishes the last. So the camera loop
+    and statue rules keep the camera's rate, and the hoop sees at least as many frames as it would inline.
+    """
+
+    def __init__(self, frame_size, focal_1280=965., context='spawn'):
+        # spawn, not fork: a child forked after OpenCV has started its threads can crash (seen as SIGSEGV).
+        w, h = frame_size
+        self.shape = h, w
+        self.memory = shared_memory.SharedMemory(create=True, size=h * w * 6 + 16)  # image, three masks, header
+        try:
+            self.image = np.ndarray((h, w, 3), np.uint8, self.memory.buf)
+            self.masks = np.ndarray((3, h, w), bool, self.memory.buf, offset=h * w * 3)
+            ctx = multiprocessing.get_context(context)
+            self.lock, self.fresh, self.stop = ctx.Lock(), ctx.Event(), ctx.Event()
+            self.header = np.ndarray(2, np.float64, self.memory.buf, offset=h * w * 6)
+            self.connection, child = ctx.Pipe(duplex=False)
+            self.process = ctx.Process(target=_hoop_child, daemon=True, args=(
+                child, self.memory.name, frame_size, focal_1280, self.lock, self.fresh, self.stop))
+            self.process.start()
+            child.close()
+        except BaseException:
+            self.image = self.masks = self.header = None
+            self.memory.close()
+            self.memory.unlink()
+            raise
+        self.state = self.frame_t = None
+
+    def collect(self, timing, wait=False):
+        """Take every result the hoop process has sent since the last call, as [(frame_t, state)], oldest first.
+
+        self.state and self.frame_t keep the newest. wait blocks until at least one result is in.
+        """
+        got = []
+        try:
+            while self.connection.poll(None if wait and not got else 0):
+                self.frame_t, self.state, _, timing['hoop_ms'] = self.connection.recv()
+                got.append((self.frame_t, self.state))
+        except EOFError:
+            raise RuntimeError('The hoop process stopped; its error is printed above') from None
+        return got
+
+    def submit(self, image, found, t, timing):
+        """Write this frame for the hoop process, replacing one it has not started. False if it was copying."""
+        if not self.process.is_alive():
+            raise RuntimeError('The hoop process stopped')
+        started = time.perf_counter()
+        # Regions are always sent: the hoop process uses them only while it has no hoop, as inline.
+        regions = hoop_regions(found, self.shape)
+        if not self.lock.acquire(block=False):
+            return False  # the hoop process is copying the previous frame; it gets the next one
+        try:
+            self.image[:] = image
+            if regions is not None:
+                self.masks[:] = regions
+            self.header[:] = t, regions is not None
+            self.fresh.set()
+        finally:
+            self.lock.release()
+        timing['hoop_send_ms'] = (time.perf_counter() - started) * 1e3
+        return True
+
+    def close(self):
+        self.stop.set()
+        self.process.join(5)
+        if self.process.is_alive():
+            self.process.terminate()
+            self.process.join(1)
+        self.connection.close()
+        del self.image, self.masks, self.header
+        self.memory.close()
+        self.memory.unlink()
+
+
+def record(found, tracked, hoop, timing, t, capture_ns, hoop_t=None):
+    """One log line. hoop_t: time of the frame the hoop state comes from, when it is not this frame."""
     state = vision_state(tracked, capture_ns, time.monotonic_ns())
     state['testudo']['sources'] = ['imx500_seg'] if tracked else []
     if hoop is not None:
         state['hoop'].update(state=hoop.state, phase=hoop.phase)
+        if hoop_t is not None:
+            state['hoop']['frame_t'] = round(hoop_t, 4)
         if hoop.fit is not None:
             pose = hoop.fit.pose
             state['hoop'].update(center_m=[float(v) for v in pose.center], axis=[float(v) for v in pose.axis],
@@ -137,21 +257,33 @@ def run(args):
         main={'size': (args.width, args.height), 'format': 'RGB888'},
         sensor={'output_size': SENSOR_MODE, 'bit_depth': 10},
         controls={'FrameRate': args.fps}, buffer_count=12))
-    pipeline = Pipeline((args.width, args.height), input_size, args.conf, args.hoop, args.focal)
-    writer = None
+    pipeline = Pipeline((args.width, args.height), input_size, args.conf, args.hoop and args.hoop_inline, args.focal)
+    worker = writer = None
     print('Loading the network into the IMX500; the first load can take minutes.', flush=True)
     imx500.show_network_fw_progress_bar()
     camera.start()
-    begin, frames, missing, checked = time.monotonic(), 0, 0, False
+    # The clock starts at the first frame: the firmware upload (about 45 s on first load) happens inside
+    # the first capture and must not count against --seconds or the frame rate.
+    begin, frames, missing, checked = None, 0, 0, False
+    window_start, window_frames = None, 0
     try:
+        if args.hoop and not args.hoop_inline:
+            worker = HoopWorker((args.width, args.height), args.focal)
         with args.log.open('w') as log:
-            while time.monotonic() - begin < args.seconds:
+            while begin is None or time.monotonic() - begin < args.seconds:
+                waited = time.perf_counter()
                 request = camera.capture_request()
+                grabbed = time.perf_counter()
                 try:
-                    metadata = request.get_metadata()
+                    metadata = request.get_metadata()  # converts every control, the network output included
+                    converted = time.perf_counter()
                     image = request.make_array('main')
                 finally:
                     request.release()
+                copied = time.perf_counter()
+                if begin is None:
+                    begin = window_start = time.monotonic()
+                    print(f'First frame after {grabbed - waited:.1f} s (firmware upload). Timing starts now.', flush=True)
                 if not checked:
                     fov = field_of_view(metadata, camera.camera_properties, camera.camera_controls)
                     print(f"Field of view: {fov['status']} {fov}", flush=True)
@@ -159,30 +291,54 @@ def run(args):
                     if fov['status'] == 'cropped':
                         raise RuntimeError('ISP output is cropped; masks would not line up with the frame')
                     checked = True
+                parsing = time.perf_counter()
                 outputs = imx500.get_outputs(metadata, add_batch=True)
+                parsed = time.perf_counter()
                 missing += outputs is None  # network result not ready for this frame
                 t = time.monotonic() - begin
                 found, tracked, hoop, timing = pipeline.step(outputs, image, t)
-                state = record(found, tracked, hoop, timing, t, metadata.get('SensorTimestamp', 0))
-                state['network_output'] = outputs is not None
-                log.write(json.dumps(state) + '\n')
-                frames += 1
+                hoop_t = None
+                if worker is not None:
+                    worker.collect(timing)
+                    worker.submit(image, found, t, timing)
+                    hoop, hoop_t = worker.state, worker.frame_t
+                if frames:  # the first wait includes the firmware upload
+                    timing['wait_ms'] = (grabbed - waited) * 1e3
+                timing['meta_ms'] = (converted - grabbed) * 1e3
+                timing['copy_ms'] = (copied - converted) * 1e3
+                timing['parse_ms'] = (parsed - parsing) * 1e3
+                kpi = imx500.get_kpi_info(metadata) if hasattr(imx500, 'get_kpi_info') else None
+                if kpi:
+                    timing['dnn_ms'], timing['dsp_ms'] = (float(v) for v in kpi)
+                started = time.perf_counter()
                 if args.video is not None:
                     import cv2
                     if writer is None:
                         writer = cv2.VideoWriter(str(args.video), cv2.VideoWriter_fourcc(*'mp4v'), args.fps,
                                                  (args.width, args.height))
                     writer.write(draw(image, found, tracked, hoop, pipeline.camera))
-                if frames % max(1, round(args.fps)) == 0:
-                    elapsed = time.monotonic() - begin
-                    print(f"{frames / elapsed:5.1f} FPS | statue {state['testudo']['state']} | "
-                          f"hoop {state['hoop']['state']} | no network output {missing} | {state['timing_ms']}",
-                          flush=True)
+                    timing['video_ms'] = (time.perf_counter() - started) * 1e3
+                state = record(found, tracked, hoop, timing, t, metadata.get('SensorTimestamp', 0), hoop_t)
+                state['network_output'] = outputs is not None
+                log.write(json.dumps(state) + '\n')
+                frames += 1
+                window_frames += 1
+                now = time.monotonic()
+                if now - window_start >= 1:
+                    shown = {k: round(v, 1) for k, v in timing.items()}
+                    print(f"{window_frames / (now - window_start):5.1f} FPS | statue {state['testudo']['state']} "
+                          f"({len(tracked)} seen) | hoop {state['hoop']['state']} | detections {len(found)} | "
+                          f"no network output {missing} | ms {shown}", flush=True)
+                    window_start, window_frames = now, 0
     finally:
         camera.stop()
+        if worker is not None:
+            worker.close()
         if writer is not None:
             writer.release()
-    print(f'{frames} frames in {time.monotonic() - begin:.1f} s, {missing} without network output. Log: {args.log}')
+    elapsed = time.monotonic() - begin if begin is not None else 0.
+    print(f'{frames} frames in {elapsed:.1f} s after the first frame ({frames / max(elapsed, 1e-9):.1f} FPS), '
+          f'{missing} without network output. Log: {args.log}')
     return 0
 
 

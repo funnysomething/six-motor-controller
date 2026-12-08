@@ -89,17 +89,19 @@ def blobs_from_masks(masks, image, border_px=3):
     if not isinstance(image, np.ndarray) or image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3:
         raise ValueError('Expected a uint8 BGR image')
     height, width = image.shape[:2]
-    saturation = None
     blobs = []
     for mask in masks:
         if mask.shape != (height, width):
             raise ValueError('Mask and image sizes differ')
-        ys, xs = np.nonzero(mask)
-        if not len(xs):
+        rows = np.flatnonzero(mask.any(1))
+        if not len(rows):
             continue
-        if saturation is None:
-            saturation = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)[..., 1]
-        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        cols = np.flatnonzero(mask.any(0))
+        x0, y0, x1, y1 = int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1
+        # Only the mask's bounding box is searched and converted: the same pixels in the same order as
+        # the whole frame, at a fraction of the cost.
+        ys, xs = np.nonzero(mask[y0:y1, x0:x1])
+        saturation = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)[..., 1]
         clipped = frozenset(side for side, touch in (
             ('left', x0 <= border_px), ('top', y0 <= border_px),
             ('right', x1 >= width - border_px), ('bottom', y1 >= height - border_px)) if touch)

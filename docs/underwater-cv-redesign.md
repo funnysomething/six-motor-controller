@@ -667,6 +667,21 @@ overlap with a median IoU of 0.96 to 0.99. The Pi runner `raspberry_pi/imx500_se
 reflection rules and, optionally, the hoop solver. It logs timings per frame. The camera itself has not run the network
 yet, so Pi frame rate and CPU cost are still unmeasured. Steps: `testudo_training/IMX500.md`.
 
+### 7.8 Frame rate work (December 2026)
+
+The first Pi run gave about 3.5 FPS against 15 for the old detector. The likely main cost is turning the
+network output into Python data: 625,800 numbers per frame against about 1,800. Pi timings are still to be measured;
+the runner now logs them (`meta_ms`, `parse_ms`).
+
+- Hoop solver: same results, less time. On 354 clip frames every hoop start, fit and tracker state equals the
+  old code exactly. On a Mac, under the same load, the tracker went from a 794 ms to a 113 ms median per frame,
+  `start_pose` 925 to 120 ms and `fit_hoop` 101 to 54 ms.
+- Statue blobs 10.6 to 4.0 ms per frame, again with identical output.
+- With `--hoop`, the hoop tracker runs in its own process on the newest frame. With a simulated 30 FPS camera
+  on a Mac: camera loop 30 FPS against 17.3 inline, hoop updates 17.1 against 17.3 per second.
+- An 8-mask-map model sends a quarter of the data. Its statue results are as good, but int8 finds 14 hoop openings
+  of 23 against 17, so it is an option for a Pi test, not the default (`testudo_training/IMX500.md`).
+
 ## 8. Settled facts and open questions
 
 Settled on December 1, 2026:

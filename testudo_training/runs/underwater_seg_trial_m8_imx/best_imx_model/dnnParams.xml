@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<dnnParams>
+    <networks>
+        <network name="model_imx" ordinal="0" type="">
+            <inputTensors>
+                <inputTensor persistency="0" ordinal="0" name="Placeholder.input.uid1:0" l2Offset="2244448" numOfDimensions="3" bitsPerElement="8" shift="0" scale="0.00390625" format="unsigned">
+                    <dimensions>
+                        <dimension size="3" serializationOrder="2" ordinal="0" padding="0"/>
+                        <dimension size="480" serializationOrder="1" ordinal="1" padding="0"/>
+                        <dimension size="640" serializationOrder="0" ordinal="2" padding="0"/>
+                    </dimensions>
+                </inputTensor>
+            </inputTensors>
+            <outputTensors>
+                <outputTensor ordinal="4" name="transform-0-0-(F)/model/model_23_proto_cv3_conv/layer/Conv:0" l2Offset="2724704" numOfDimensions="3" bitsPerElement="8" shift="0" scale="0.0625" format="signed">
+                    <dimensions>
+                        <dimension size="8" serializationOrder="0" ordinal="0" padding="0"/>
+                        <dimension size="120" serializationOrder="1" ordinal="1" padding="0"/>
+                        <dimension size="160" serializationOrder="2" ordinal="2" padding="0"/>
+                    </dimensions>
+                </outputTensor>
+                <outputTensor ordinal="2" name="transform-12-/MultiClassNMSWithIndices:0" l2Offset="2584416" numOfDimensions="1" bitsPerElement="16" shift="0" scale="1.0" format="signed">
+                    <dimensions>
+                        <dimension size="300" serializationOrder="0" ordinal="0" padding="0"/>
+                    </dimensions>
+                </outputTensor>
+                <outputTensor ordinal="1" name="transform-13-/MultiClassNMSWithIndices:0" l2Offset="2571104" numOfDimensions="1" bitsPerElement="8" shift="0" scale="0.00390625" format="unsigned">
+                    <dimensions>
+                        <dimension size="300" serializationOrder="0" ordinal="0" padding="0"/>
+                    </dimensions>
+                </outputTensor>
+                <outputTensor ordinal="0" name="transform-14-/MultiClassNMSWithIndices:0" l2Offset="2398048" numOfDimensions="2" bitsPerElement="16" shift="0" scale="0.03125" format="signed">
+                    <dimensions>
+                        <dimension size="300" serializationOrder="0" ordinal="0" padding="0"/>
+                        <dimension size="4" serializationOrder="1" ordinal="1" padding="0"/>
+                    </dimensions>
+                </outputTensor>
+                <outputTensor ordinal="3" name="transform-1-/GatherElements:0" l2Offset="2247520" numOfDimensions="2" bitsPerElement="8" shift="0" scale="0.03125" format="signed">
+                    <dimensions>
+                        <dimension size="300" serializationOrder="0" ordinal="0" padding="0"/>
+                        <dimension size="8" serializationOrder="1" ordinal="1" padding="0"/>
+                    </dimensions>
+                </outputTensor>
+            </outputTensors>
+        </network>
+    </networks>
+    <l2memory totalSize="8388480" coefficientsSize="2762784" reservedMemorySize="1024" networksRuntimeSize="3381248"/>
+</dnnParams>
