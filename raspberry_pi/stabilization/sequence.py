@@ -36,6 +36,11 @@ Step types:
           a kick against the hold reverses most of them, so without the lead
           a 0.5 s kick sends little or nothing.
   manual  each thruster in pct at that percent, no control loop.
+  heave   holds roll and pitch level on T3-T5, as tilt does, and adds a
+          steady vertical force lift_N (newtons, positive up, -1.5 to 1.5).
+          Level comes first; the lift gets what the thrusters have left.
+          With "id": "up" or "down" the report uses the step to find which
+          sonar faces the floor.
 
 Manual steps and kicks take "pct" (percent PWM) or "N" (newtons), not both.
 Both use each thruster's positive force: T3, T4 and T5 lift the vehicle
@@ -59,7 +64,7 @@ import numpy as np
 from .control import Target, derive_gains
 from .supervisor import ABORT, DISARMED, DONE, START_DELAY, SURFACE_CAL, VERTICAL_THRUSTERS
 
-STEP_TYPES = ("still", "tilt", "manual")
+STEP_TYPES = ("still", "tilt", "manual", "heave")
 STILL_GYRO_STD = 0.035  # rad/s, as the bench test: floating still passes, being handled does not
 MAX_SETTLE_S = 30.0  # after this the bias is taken anyway, with a note in the log
 THRUSTER_KEYS = {f"T{i + 1}": i for i in range(6)}
@@ -91,6 +96,8 @@ def validate_sequence(data):
             for key, value in item.get("N", {}).items():
                 if key not in THRUSTER_KEYS or not -2 <= float(value) <= 2:
                     raise ValueError(f"step {number}: N keys are T1-T6 and values -2 to 2 newtons")
+        if kind == "heave" and not -1.5 <= float(step.get("lift_N", 0)) <= 1.5:
+            raise ValueError(f"step {number}: lift_N must be -1.5 to 1.5 newtons")
         if step.get("thrusters", "vertical") not in ("vertical", "all"):
             raise ValueError(f"step {number}: thrusters is vertical or all")
     if not 0 <= float(data.get("start_delay_s", 10)) <= 600:
@@ -221,7 +228,7 @@ class Sequence:
         kind = step["type"]
         stab = self.stab
         stab.reset_control()
-        if kind == "tilt":
+        if kind in ("tilt", "heave"):
             params = copy.deepcopy(self.base_params)
             bandwidth = float(step.get("bandwidth", 2.5))
             params["control"]["attitude_bandwidth_rad_s"] = bandwidth
@@ -253,6 +260,9 @@ class Sequence:
         if kind == "manual":
             what = f"{step['N']} N" if "N" in step else f"{step.get('pct', {})} %"
             return f"manual {what} for {step['seconds']} s"
+        if kind == "heave":
+            lift = float(step.get("lift_N", 0))
+            return f"level and push {'up' if lift >= 0 else 'down'} {abs(lift):g} N for {step['seconds']} s"
         return f"still {step['seconds']} s"
 
     def _active_kick(self, step, elapsed):
@@ -282,5 +292,9 @@ class Sequence:
             stab.idle(now)
             return [0.0] * 6 if in_lead else commanded_percents(stab, kick)
         self.controlling = True
-        percents, self.last_info = stab.step(now)
+        extra = None
+        if kind == "heave":
+            # Body Z points down: a positive lift is a negative Z force.
+            extra = np.array([0, 0, -float(step.get("lift_N", 0)), 0, 0, 0])
+        percents, self.last_info = stab.step(now, extra_wrench=extra)
         return percents

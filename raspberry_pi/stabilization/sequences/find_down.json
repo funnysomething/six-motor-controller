@@ -1,0 +1,111 @@
+{
+  "name": "find_down",
+  "start_delay_s": 10,
+  "still_s": 5,
+  "max_percent": 80,
+  "about": "Finds which ESP32 sonar faces the floor. Starts at the surface, logs 10 s with thrusters off, then three times holds level on T3, T4 and T5 while pushing down 0.3 N for 4 s, coasts 3 s, pushes up 0.3 N for 4 s and coasts 3 s. Each push moves the vehicle roughly 20 to 30 cm. The down sonar's range shortens on every down push and lengthens on every up push; the side and front sonars barely change. It ends with a 6 s push up to the surface. About 1 minute 10 s after the 10 s countdown.",
+  "steps": [
+    {
+      "type": "still",
+      "seconds": 10,
+      "label": "sonar baseline at the surface, thrusters off"
+    },
+    {
+      "type": "heave",
+      "seconds": 4,
+      "lift_N": -0.3,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "id": "down",
+      "label": "level and push down 0.3 N, cycle 1"
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "coast after down push 1"
+    },
+    {
+      "type": "heave",
+      "seconds": 4,
+      "lift_N": 0.3,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "id": "up",
+      "label": "level and push up 0.3 N, cycle 1"
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "coast after up push 1"
+    },
+    {
+      "type": "heave",
+      "seconds": 4,
+      "lift_N": -0.3,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "id": "down",
+      "label": "level and push down 0.3 N, cycle 2"
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "coast after down push 2"
+    },
+    {
+      "type": "heave",
+      "seconds": 4,
+      "lift_N": 0.3,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "id": "up",
+      "label": "level and push up 0.3 N, cycle 2"
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "coast after up push 2"
+    },
+    {
+      "type": "heave",
+      "seconds": 4,
+      "lift_N": -0.3,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "id": "down",
+      "label": "level and push down 0.3 N, cycle 3"
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "coast after down push 3"
+    },
+    {
+      "type": "heave",
+      "seconds": 4,
+      "lift_N": 0.3,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "id": "up",
+      "label": "level and push up 0.3 N, cycle 3"
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "coast after up push 3"
+    },
+    {
+      "type": "heave",
+      "seconds": 6,
+      "lift_N": 0.2,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "label": "level and push up 0.2 N back to the surface"
+    },
+    {
+      "type": "still",
+      "seconds": 5,
+      "label": "sonar after, thrusters off"
+    }
+  ]
+}

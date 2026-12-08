@@ -300,27 +300,35 @@ def sonar_sensor_report(sensor, readings, duration, end_t=None,
 
 
 def identify(readings, rows, steps):
-    """Range change of each sensor for each id push, and the best role for each sensor."""
+    """Mean range change of each sensor for each id push, the best role for each sensor, the score
+    behind it and how many times each push ran."""
     starts = {}
     for row in rows:
         index = row.get("step")
         if index is not None and index not in starts:
             starts[index] = row["t"]
-    changes = {}
+    found = {}
     for index, step in enumerate(steps or ()):
         move = step.get("id")
         if move not in ID_EXPECT or index not in starts:
             continue
         start, end = starts[index], starts[index] + float(step["seconds"])
-        changes[move] = {}
         for sensor, items in readings.items():
             valid = [(t, mm) for t, state, mm, _ in items if state == 1]
             before = [mm for t, mm in valid if start - 2.0 <= t < start]
             after = [mm for t, mm in valid if end - 0.5 <= t < end + 2.5]
-            changes[move][sensor] = (float(np.median(after) - np.median(before))
-                                     if before and after else math.nan)
+            if before and after:
+                found.setdefault(move, {}).setdefault(sensor, []).append(
+                    float(np.median(after) - np.median(before)))
+    # A move repeated in the sequence (find_down pushes up and down three times) counts as the
+    # mean of its repeats; repeats[move] says how many there were.
+    changes, repeats = {}, {}
+    for move, by_sensor in found.items():
+        changes[move] = {sensor: float(np.mean(by_sensor[sensor])) if by_sensor.get(sensor) else math.nan
+                         for sensor in readings}
+        repeats[move] = max(len(v) for v in by_sensor.values())
     if not changes:
-        return changes, None, None
+        return changes, None, None, repeats
     score = {}
     for role in ROLES:
         for sensor in readings:
@@ -333,7 +341,24 @@ def identify(readings, rows, steps):
     sensors = sorted(readings)
     best = max(permutations(sensors, len(ROLES)),
                key=lambda p: sum(score[role, s] for role, s in zip(ROLES, p)))
-    return changes, best, score
+    return changes, best, score, repeats
+
+
+def down_report(score, pushes, say):
+    """Name the down sonar from the up and down pushes, with how far ahead of the next sensor it is."""
+    ranked = sorted(((score["down", s], s) for (role, s) in score if role == "down"), reverse=True)
+    top, sensor = ranked[0]
+    runner = ranked[1][0] if len(ranked) > 1 else 0.0
+    if top < ID_MIN_MM:
+        say(f"Down sonar: none found. No sensor's range moved {ID_MIN_MM / 10:g} cm the right way on the "
+            "up and down pushes. Check the vehicle moved (watch it, or the depth in the log).")
+        return
+    ratio = top / max(abs(runner), 1.0)
+    sure = "sure" if ratio >= 3 else "likely" if ratio >= 1.5 else "not sure"
+    times = "over 10" if ratio > 10 else f"{ratio:.1f}"
+    say(f"Down sonar: S{sensor} ({sure}: its range moved {top / 10 / pushes:.1f} cm the right way on each push, "
+        f"{times} times the next sensor's {runner / 10 / pushes:.1f} cm). Use --down-sensor {sensor}, and put "
+        f"{sensor} last in --sonar-map.")
 
 
 def sonar_report(rows, steps, say):
@@ -381,21 +406,26 @@ def sonar_report(rows, steps, say):
         say("  Firmware counters: readings the Pi missed " + str(counts.get("missed"))
             + ", corrupt blocks " + str(counts.get("bad_block"))
             + ", polls with no reading for 2.5 s " + str(counts.get("stale_polls")) + " (S1, S2, S3)")
-    changes, best, score = identify(readings, rows, steps)
+    changes, best, score, repeats = identify(readings, rows, steps)
     if changes:
         say("\nSonar range change after each push, cm (front should shorten on forward, left lengthen on "
-            "starboard, down lengthen on up)")
+            "starboard, down lengthen on up and shorten on down)")
         say(f"{'push':<11}" + "".join(f"{'S' + str(s):>8}" for s in sorted(readings)))
         for move in ID_EXPECT:
             if move in changes:
-                say(f"{move:<11}" + "".join(f"{fmt(changes[move][s] / 10):>8}" for s in sorted(readings)))
-        weak = [role for role, s in zip(ROLES, best) if score[role, s] < ID_MIN_MM]
-        say("Best match: " + ", ".join(f"{role} = S{s}" for role, s in zip(ROLES, best)))
+                times = f" x{repeats[move]}" if repeats.get(move, 1) > 1 else ""
+                say(f"{move + times:<11}" + "".join(f"{fmt(changes[move][s] / 10):>8}" for s in sorted(readings)))
+        tested = {ID_EXPECT[move][0] for move in changes}
+        roles = [role for role in ROLES if role in tested]
+        weak = [role for role, s in zip(ROLES, best) if role in tested and score[role, s] < ID_MIN_MM]
+        say("Best match: " + ", ".join(f"{role} = S{s}" for role, s in zip(ROLES, best) if role in tested))
+        if "down" in tested:
+            down_report(score, sum(1 for move in changes if ID_EXPECT[move][0] == "down"), say)
         if weak:
             say(f"Not sure of {', '.join(weak)}: no sensor's range moved at least {ID_MIN_MM / 10:g} cm the "
                 "expected way on its pushes. A sensor that moved the opposite way may face the other side, "
                 "or a thruster may push the other way. Check by hand with sonar_log on the dock.")
-        else:
+        elif len(roles) == len(ROLES):
             say(f"Set in imu.json and motors.json: \"sonar\": {{\"esp32_sensor\": {list(best)}}} "
                 "(ESP32 sensor numbers for front, left, down)")
     return reports
@@ -446,6 +476,11 @@ def report(rows, sequence, out=sys.stdout):
                 back = "never in the step" if kick["back_s"] is None else f"{kick['back_s']:.1f} s"
                 say(f"              {kick['axis']} kick: reached {kick['peak']:+.1f} deg, back within "
                     f"{BACK_WITHIN_DEG:g} deg after {back}, overshoot {kick['overshoot']:.1f} deg")
+        elif kind == "heave":
+            _t, rpy, _gyro, sent = arrays(step_rows)
+            tilt = np.hypot(rpy[:, 0], rpy[:, 1])
+            say(f"{index + 1:>4}  heave   {float(step.get('lift_N', 0)):+.2f} N: tilt RMS {fmt(rms(tilt))} "
+                f"max {fmt(float(np.max(tilt)))} deg, T3-T5 mean {fmt(float(np.mean(np.abs(sent[:, VERTICAL]))), '.0f')}% of full")
         else:
             r = pulse_report(step_rows, step)
             pulses.append(r)

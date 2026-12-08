@@ -540,9 +540,10 @@ def main(argv=None):
         # The vehicle is balanced and neutrally buoyant: the motion model
         # predicts no net buoyancy unless --buoyancy says otherwise.
         params["hydro"]["net_buoyancy_N"] = 0.0 if args.buoyancy is None else args.buoyancy
-        # Slow: the position controller closes any gap to its target at no
-        # more than --speed, and pushes no harder than EDGE_MAX_FORCE_N.
-        params["control"]["max_speed_m_s"] = args.speed
+        # The target moves at --speed and the controller follows it with drag
+        # fed forward. The push stays under EDGE_MAX_FORCE_N. max_speed_m_s
+        # stays at its default: set to --speed it clipped the position error
+        # so small that the vehicle barely moved (2026-12-07 tank run).
         params["control"]["max_force_N"] = [min(a, b) for a, b in
                                             zip(params["control"]["max_force_N"], EDGE_MAX_FORCE_N)]
     if args.down_sensor is not None:

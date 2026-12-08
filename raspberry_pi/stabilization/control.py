@@ -40,6 +40,11 @@ class Target:
     pitch: float = 0.0
     hold_yaw: bool = True
     position_axes: tuple = (True, True, True)
+    # Wall-frame speed (m/s) the target position is moving at, or None for a
+    # still target. With it the damping acts on the speed error, and drag at
+    # that speed is fed forward, so a moving target does not leave the vehicle
+    # far behind.
+    velocity: np.ndarray = None
 
 
 @dataclass
@@ -186,11 +191,16 @@ class Stabilizer:
             limit = self.params["control"]["max_speed_m_s"] / g.pos_w
             error_w = np.clip(error_w, -limit, limit) * active
             m_world = R @ np.diag(hydro["m_eff"]) @ R.T
-            accel_w = (-(g.pos_w ** 2) * error_w - 2 * g.damping * g.pos_w * self.position.velocity
+            v_ref = (np.zeros(3) if self.target.velocity is None
+                     else np.asarray(self.target.velocity, dtype=float) * active)
+            accel_w = (-(g.pos_w ** 2) * error_w - 2 * g.damping * g.pos_w * (self.position.velocity - v_ref)
                        - self.position.disturbance)
             # Axes with no position fix still get velocity damping only when initialized.
             accel_w *= np.maximum(active, 0)
-            force_body = R.T @ (m_world @ accel_w)
+            v_ref_body = R.T @ v_ref
+            drag_ff = (np.asarray(hydro["drag_lin"]) * v_ref_body
+                       + np.asarray(hydro["drag_quad"]) * v_ref_body * np.abs(v_ref_body))
+            force_body = R.T @ (m_world @ accel_w) + drag_ff
             force_body = np.clip(force_body, -np.asarray(self.params["control"]["max_force_N"]),
                                  np.asarray(self.params["control"]["max_force_N"]))
             info.position_error = error_w

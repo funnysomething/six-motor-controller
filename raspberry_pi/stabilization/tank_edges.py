@@ -22,9 +22,10 @@ Legs, in order (--legs changes the order or leaves one out):
   SURFACE   let go of front and left, raise the target to the starting depth
   DONE      thrusters off
 
-Each target moves at `speed` m/s, 0.03 by default, and controlsd limits the
-position control to that speed and to 0.6 N forward, 0.5 N sideways and
-0.6 N vertical. A leg ends when its axis is within
+Each target moves at `speed` m/s, 0.05 by default. The leg gives the
+controller that speed as Target.velocity, so it damps the speed error, not
+the speed, and feeds the drag at that speed forward. controlsd limits the push
+to 0.8 N forward, 0.6 N sideways and 0.8 N vertical. A leg ends when its axis is within
 ARRIVE_M of the goal and slower than ARRIVE_SPEED for ARRIVE_HOLD_S, or
 when its time runs out (the distance at `speed`, plus LEG_SPARE_S); the run
 then goes on to the next leg and notes it. An axis with no sonar fix for 3 s
@@ -58,8 +59,8 @@ MAX_SETTLE_S = 30.0
 ACQUIRE_S = 15.0
 ARRIVE_M = 0.05
 ARRIVE_SPEED = 0.015
-EDGE_SPEED = 0.03  # m/s, about 1 inch a second
-EDGE_MAX_FORCE_N = (0.6, 0.5, 0.6)  # forward, sideways, vertical push limit for the position control
+EDGE_SPEED = 0.05  # m/s, about 2 inches a second
+EDGE_MAX_FORCE_N = (0.8, 0.6, 0.8)  # forward, sideways, vertical push limit for the position control
 ARRIVE_HOLD_S = 2.0
 LEG_SPARE_S = 30.0
 CORNER_S = 10.0
@@ -255,6 +256,15 @@ class TankEdges:
             self.stab.target.position[axis] = self.stab.position.position[axis]
             self.held[axis] = True
 
+    def _move_target(self, axis, dt):
+        """Move the target toward the goal at self.speed and tell the controller that speed."""
+        target = self.stab.target
+        gap = self.goal - target.position[axis]
+        step = self.speed * dt
+        target.position[axis] += max(-step, min(step, gap))
+        if abs(gap) > step:
+            target.velocity[axis] = math.copysign(self.speed, gap)
+
     def _run_leg(self, now, dt):
         stab = self.stab
         pos = stab.position
@@ -263,6 +273,8 @@ class TankEdges:
             if pos.initialized[axis] and self.first_range[axis] is None:
                 self.first_range[axis] = position_to_sensor_range(axis, pos.position[axis], stab.params)
         leg = self.leg
+        # Each leg sets the speed of the one axis whose target is moving.
+        target.velocity = np.zeros(3)
         if leg == "acquire":
             if all(pos.initialized) or now - self.leg_since > ACQUIRE_S:
                 self.start_position = pos.position.copy()
@@ -286,8 +298,7 @@ class TankEdges:
             else:
                 if not self.held[axis]:
                     self._hold(axis)
-                step = self.speed * dt
-                target.position[axis] += max(-step, min(step, self.goal - target.position[axis]))
+                self._move_target(axis, dt)
                 close = (abs(pos.position[axis] - self.goal) < ARRIVE_M
                          and abs(pos.velocity[axis]) < ARRIVE_SPEED and target.position[axis] == self.goal)
                 if not close:
@@ -324,8 +335,7 @@ class TankEdges:
                 return
             if pos.initialized[2]:
                 self.held[2] = True
-                step = self.speed * dt
-                target.position[2] += max(-step, min(step, self.goal - target.position[2]))
+                self._move_target(2, dt)
                 if abs(pos.position[2] - self.goal) < ARRIVE_M and target.position[2] == self.goal:
                     self._next_leg(now, f"back at the starting depth after {now - self.leg_since:.0f} s")
                     return
