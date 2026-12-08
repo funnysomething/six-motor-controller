@@ -133,23 +133,26 @@ class StatueCamera:
 
 
 # Like the tank on 2026-12-07 and 12-08: light, barely damped yaw, a noisy gyro and a steady drift.
+SINKS_N = -0.02
 TANK = dict(plant_hydro=dict(i_eff=[0.029, 0.070, 0.04], ang_drag_lin=[0.08, 0.12, 0.02],
                                   ang_drag_quad=[0.10, 0.18, 0.02]), gyro_noise=0.01, yaw_drift_Nm=0.002)
 
 
 def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=500,
-                 hold_seconds=300.0, plant_hydro=None, gyro_noise=0.002, yaw_drift_Nm=0.0, bench=True, **camera):
+                 hold_seconds=300.0, plant_hydro=None, gyro_noise=0.002, yaw_drift_Nm=0.0, bench=True,
+                 scan_lift=ApproachPlan.scan_lift_N, **camera):
     """The mission through controlsd's Runtime and the plant. Returns (mission, camera, plant, log lines)."""
     wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
     params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
-    truth = params if plant_hydro is None else P.make_params({"motor": wiring, "hydro": dict(
-        {"net_buoyancy_N": 0.0}, **plant_hydro)})
+    # The vehicle sinks slowly (2026-12-08), which the sweep's lift is set against.
+    truth = P.make_params({"motor": wiring, "hydro": dict({"net_buoyancy_N": SINKS_N}, **(plant_hydro or {}))})
     plant = Plant(truth, position=start, euler=(0.0, 0.0, math.radians(yaw_deg)))
     clock = PlantClock(plant)
     cam = StatueCamera(plant, clock, statue, **camera)
     args = argparse.Namespace(mode="statue", no_sonar=False, attitude_bandwidth=None, hold_height=None,
                               hold_seconds=hold_seconds, start_delay=1.0, push_down=0.0, push_up=0.0, still_seconds=2.0,
-                              buoyancy=None, camera_focal=ApproachPlan.focal_px, vision_inbox=cam)
+                              buoyancy=None, camera_focal=ApproachPlan.focal_px, vision_inbox=cam,
+                              scan_lift=scan_lift)
     mission = controlsd.build_mission(params, args)
     if bench:  # controlsd reads the bias on the bench while the camera loads
         mission.bench_bias = plant.gyro_bias.copy()
@@ -197,11 +200,22 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertEqual(runtime.status()["overruns"], 0)
 
     def test_statue_behind_is_found_by_scanning(self):
-        mission, cam, _, lines, most, _ = run_approach(yaw_deg=180.0)
+        # Over the 200 s default on this slow-turning plant: a statue behind needs --hold-seconds.
+        mission, cam, _, lines, most, _ = run_approach(yaw_deg=180.0, hold_seconds=400, seconds=500)
         self.assertTrue(mission.touched, mission.reason)
         phases = self.phases(lines)
         self.assertLess(phases.index(SCAN), phases.index(APPROACH))
         self.assertLess(cam.closest_m, 0.08)
+        self.assertLessEqual(most, 3)
+
+    def test_sweep_lifts_in_bursts_on_the_verticals_alone(self):
+        mission, _, plant, lines, most, _ = run_approach(statue=None, hold_seconds=150, seconds=170, **TANK)
+        lifting = [line for line in lines if line["statue_phase"] == SCAN and line["heave_N"] < 0]
+        self.assertTrue(lifting)
+        self.assertTrue(all(line["thrusters_pct"][0] == line["thrusters_pct"][1] == 0 for line in lifting))
+        self.assertGreater(-plant.p[2], 0.2)  # sinking 0.02 N, it is still well off the floor
+        _, _, plant, _, _, _ = run_approach(statue=None, hold_seconds=150, seconds=170, scan_lift=0.0, **TANK)
+        self.assertLess(-plant.p[2], 0.1)  # without the lift it sinks to the floor
         self.assertLessEqual(most, 3)
 
     def test_looks_ahead_first_then_sweeps_both_ways(self):

@@ -340,7 +340,8 @@ def build_mission(params, args):
     if args.mode == "statue":
         return StatueApproach(stab, args.vision_inbox, ApproachPlan(
             start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
-            buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy, focal_px=args.camera_focal))
+            buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy, focal_px=args.camera_focal,
+            scan_lift_N=args.scan_lift))
     if args.mode == "edges":
         return TankEdges(stab, start_delay_s=args.start_delay, still_s=plan.surface_cal_s, speed_m_s=args.speed,
                          floor_m=args.floor_standoff, front_m=args.front_standoff, left_m=args.left_standoff,
@@ -514,6 +515,9 @@ def main(argv=None):
                         help=f"height mode PID: newtons per metre-second (default {HeightHold.KI_N_PER_M_S})")
     parser.add_argument("--height-kd", type=float,
                         help=f"height mode PID: newtons per m/s of vertical speed (default {HeightHold.KD_N_PER_M_S})")
+    parser.add_argument("--scan-lift", type=float, default=ApproachPlan.scan_lift_N,
+                        help=f"statue mode: push up in newtons while it sweeps, for a vehicle that sinks slowly "
+                             f"(default {ApproachPlan.scan_lift_N:g}; 0 turns it off)")
     parser.add_argument("--buoyancy", type=float,
                         help="height mode: net buoyancy in newtons to start from, negative if it sinks "
                              "(default 0, neutral, with the sonar; hydro.net_buoyancy_N with --no-sonar); "

@@ -14,6 +14,8 @@ heading and a depth correction. It never uses the sonars. Phases:
                  Then sweep slowly left and right around that heading, wider each time: +-45, +-120 and
                  +-180 deg at 5 deg/s, stopping the turn at each end before turning back. After a whole set with
                  nothing seen, SINK (at most twice), then sweep again, until the time limit.
+                 Every 6 s of sweeping it lifts gently for 2 s on T3-T5 alone, so a vehicle that sinks
+                 slowly stays up.
     SINK         level, push down gently for a few seconds on T3-T5, then SCAN again
     APPROACH     turn toward the statue at up to 4 deg/s; push forward gently on T1 and T2 only when it is
                  near the image centre and the vehicle is not turning. When it sits well above or below the
@@ -120,6 +122,13 @@ class ApproachPlan:
     back_N: float = 0.15
     back_s: float = 4.0
     buoyancy_N: float = 0.0  # net buoyancy, positive floats: a steady push down of this much
+    # The vehicle sank slowly while sweeping on 2026-12-08. Lifting needs T3-T5 together, and turning needs
+    # T1 and T2, more than the 3 thrusters allowed at once, so the sweep lifts in bursts: every
+    # lift_every_s of sweeping, scan_lift_N up on T3-T5 alone for lift_s while the turn coasts. That is
+    # about a quarter of scan_lift_N on average. Approach centres the statue with its own heave.
+    scan_lift_N: float = 0.08
+    lift_every_s: float = 6.0
+    lift_s: float = 2.0
     imu_timeout_s: float = 0.05
     max_pressure_rise_hPa: float = 20.0
 
@@ -219,6 +228,8 @@ class StatueApproach:
         self.scan_offset = 0.0  # turned since the sweep centre, unwrapped
         self.leg = 0  # sweep leg: 0 to one side at the first width, 1 back to the other side, ...
         self.sinks = 0
+        self.lift_until = 0.0
+        self.lift_next = None
         self.heave_rest_until = 0.0
         self.paused = None  # why the thrusters are paused, or None
         self.rate_ref = self.rate = self.raw_rate = self.yaw_torque = 0.0
@@ -419,6 +430,21 @@ class StatueApproach:
         self.scan_stage, self.scan_stage_since = "look", now
         self._enter(SCAN, now, reason)
 
+    def _lift_due(self, now):
+        """True during a lift burst of the sweep."""
+        plan = self.plan
+        if plan.scan_lift_N <= 0:
+            return False
+        if now < self.lift_until:
+            return True
+        if self.lift_next is None or self.lift_next < now - plan.lift_every_s:  # first sweep, or after a pause
+            self.lift_next = now + plan.lift_every_s
+        if now >= self.lift_next:
+            self.lift_until = now + plan.lift_s
+            self.lift_next = self.lift_until + plan.lift_every_s
+            return True
+        return False
+
     def _leg_goal(self):
         """(side, width) of the current sweep leg: +-30, +-60, ... deg, first to scan_first_side."""
         widths = self.plan.sweep_deg
@@ -583,6 +609,8 @@ class StatueApproach:
             self.scan_stage, self.scan_stage_since = "sweep", now
         side, width = self._leg_goal()
         if self.scan_stage == "sweep":
+            if self._lift_due(now):
+                return self._vertical(now, -plan.scan_lift_N)
             if self.scan_offset * side >= width:
                 self.scan_stage, self.scan_stage_since = "stop", now  # end of this leg
             else:
