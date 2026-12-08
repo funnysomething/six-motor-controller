@@ -489,6 +489,63 @@ def sonar_only(rows, out=sys.stdout):
     return sonar_report(rows, [], lambda text="": print(text, file=out))
 
 
+# Tank edge runs ----------------------------------------------------------------
+
+EDGE_LEGS = ("ACQUIRE", "DOWN", "FORWARD", "LEFT", "CORNER", "SURFACE")
+
+
+def is_edges_log(rows, path=""):
+    return os.path.basename(path).startswith("edges-") or any(row.get("mode") in EDGE_LEGS[1:4] for row in rows)
+
+
+def edges_report(rows, out=sys.stdout):
+    """Per leg of a tank edge run: time, sonar ranges at its start and end, thrust used."""
+    def say(text=""):
+        print(text, file=out)
+
+    final = rows[-1]
+    say(f"Tank edge run: ended in {final.get('mode', '?')}" + (f": {final.get('reason')}" if final.get("reason") else ""))
+    say("\nLeg       time   front m        left m         down m         peak %  reason")
+    legs, current = [], None
+    for row in rows:
+        mode = row.get("mode")
+        if mode not in EDGE_LEGS:
+            current = None
+            continue
+        if current is None or current["mode"] != mode:
+            current = dict(mode=mode, rows=[])
+            legs.append(current)
+        current["rows"].append(row)
+
+    def ranges(row):
+        values = row.get("sonar_m") or [None] * 3
+        return ["  -  " if v is None else f"{v:5.2f}" for v in values]
+
+    for leg in legs:
+        first, last = leg["rows"][0], leg["rows"][-1]
+        peak = max(max(abs(v) for v in r.get("thruster_sent_pct") or [0]) for r in leg["rows"])
+        a, b = ranges(first), ranges(last)
+        say(f"{leg['mode']:<9}{last['t'] - first['t']:5.0f}s  {a[0]} > {b[0]}  {a[1]} > {b[1]}  "
+            f"{a[2]} > {b[2]}  {peak:5.0f}   {first.get('reason', '')}")
+    say("Ranges are each sonar's latest valid reading at the start and end of the leg.")
+    corner = next((leg for leg in legs if leg["mode"] == "CORNER"), None)
+    if corner and len(corner["rows"]) > 10:
+        pos = np.array([r["position_m"] for r in corner["rows"]], dtype=float)
+        tgt = np.array([r["target_m"] or [math.nan] * 3 for r in corner["rows"]], dtype=float)
+        err = np.nanstd(pos - tgt, axis=0) * 100
+        say(f"Corner hold: position spread front {err[0]:.1f}, left {err[1]:.1f}, down {err[2]:.1f} cm.")
+    lost = {}
+    for row in rows:
+        if row.get("mode") in EDGE_LEGS[1:]:
+            for axis, fix in enumerate(row.get("position_fix") or ()):
+                if not fix:
+                    lost[axis] = lost.get(axis, 0) + 1
+    if lost:
+        say("Control steps with no sonar fix on an axis (no position force there): "
+            + ", ".join(f"{('front', 'left', 'down')[a]} {n * 0.02:.0f} s" for a, n in sorted(lost.items())))
+    sonar_report(rows, [], say)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("log", help="the logs/seq-*.jsonl file of the run")
@@ -500,6 +557,9 @@ def main(argv=None):
         return 1
     if rows[0].get("mode") == "LOG":
         sonar_only(rows)
+        return 0
+    if is_edges_log(rows, args.log):
+        edges_report(rows)
         return 0
     path = args.sequence or find_sequence(args.log)
     if path is None:

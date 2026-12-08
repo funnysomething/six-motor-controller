@@ -639,6 +639,37 @@ It prints each sensor's latest reading twice a second, so a hand held in front o
 
 **A weak thruster.** `motor.water_scale` in the parameters file lists each thruster's thrust relative to the estimate, T1 to T6. The controller divides the force it wants by that value, so a lower value sends that thruster more PWM. On 2026-12-04 T4 pushed less than T3, so T4 is set to 0.75 in `motors.json` and `imu.json` on the Pi. If T4 still looks weaker, lower it further; if it looks stronger, raise it.
 
+**Tank edge run.** `--mode edges` moves the vehicle to the floor, the front wall and the left wall of the tank, then brings it back up, with no link. It assumes the vehicle is balanced and neutrally buoyant, and that it starts pointing at the front wall: the heading at the start is taken as square to the walls. It never drives back or to starboard on purpose.
+
+```
+python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode edges --sonar-map 1,2,3 --detach
+```
+
+`--sonar-map` gives the ESP32 sensor numbers of the front, left and down sonars, as `sonar_check` reports them. The run has these legs:
+
+1. A 10 s countdown to put the vehicle in the water, then settling with the thrusters off.
+2. ACQUIRE: it holds level and heading until each sonar has a fix, up to 15 s, and logs the first readings next to the expected 7 ft, 3 ft and 3 ft (`--front-wall`, `--left-wall`, `--floor`, in feet).
+3. DOWN to `--floor-standoff` from the down sonar to the floor, default 0.25 m.
+4. FORWARD to `--front-standoff` from the front sonar to the front wall, default 0.30 m, holding the depth.
+5. LEFT to `--left-standoff` from the left sonar to the left wall, default 0.30 m, holding depth and the front distance.
+6. CORNER: it holds all three for 10 s.
+7. SURFACE: it lets go of front and left and rises to the starting depth.
+8. DONE: thrusters off, and controlsd exits.
+
+`--legs` changes the order or leaves legs out, for example `--legs down,forward`. Each target moves at `--speed`, default 0.08 m/s. A leg ends when the vehicle is within 5 cm of its goal and slower than 3 cm/s for 2 s. It also ends when its time runs out, the distance at that speed plus 30 s, and the axis is then held where the vehicle got to.
+
+It uses the Stabilizer's position control. The position filter predicts motion from the thrust each thruster gave, through its thrust curve and the hydro mass and drag values, and corrects it with the three sonars. The filter's disturbance state takes up what that model misses. The motion model uses 0 N of buoyancy for this run unless `--buoyancy` gives another value. The attitude loop runs at 2.5 rad/s. An axis with no accepted sonar reading for 3 s gets no position force and its target stops, so the vehicle never pushes toward a wall it cannot see.
+
+At most 3 thrusters run at once unless `--max-active` allows more, and level comes first. A horizontal leg can pause while T3-T5 level the vehicle.
+
+After the run:
+
+```
+python3 -m raspberry_pi.stabilization.runtime.sequence_report logs/edges-<time>.jsonl
+```
+
+The report gives a line per leg: its time, each sonar's range at its start and end, and the peak thruster percent. It adds the position spread in the corner hold, the time each axis had no sonar fix, and the sonar section.
+
 ### 8.2 Simulation results
 
 With the simulator's estimated parameters:
@@ -656,6 +687,7 @@ With the simulator's estimated parameters:
 | Same, plant at 0.6 N and 4 mm offset | stays level at the surface, stops after 30 s and names the motor limit |
 | Trim limits at the 50% cap and 2 N full thrust | descends at 0.3 to 0.5 N with 1 mm offset, and at 0.4 N with 2 mm; not at 0.5 N with 2 mm |
 | Both sequence files through `controlsd` with fake ESP32 and DIR pins and a scripted IMU (6 deg nose up, no physics) | every step runs in order and the run ends in DONE; at most 3 thrusters on; peak 80%; `sequence_report` reads the log. This checks the timing, logging and report only, not the control. |
+| `--mode edges` with fake ESP32 and DIR pins, a level IMU, and a scripted vehicle that follows the controller's target 1 s behind at up to 0.08 m/s (no physics) | DOWN, FORWARD, LEFT, CORNER and SURFACE in order, each reached and ended in DONE; 3 thrusters at most. With the front sonar out for 12 s in FORWARD: no forward force while it had no fix, then it carried on. With a vehicle that does not move: each leg times out, held where it is, and pushes the right way, 0.77 N down, 0.74 N forward and 0.32 N to port. This checks the legs, the force directions and the log, not how the vehicle moves. |
 | `sonar_check.json` the same way, with a fake ESP32 sending firmware-format sonar blocks: S1 down, S2 front, S3 left, S1 out for 3 s, S3 losing 40% of readings with thrusters on | the report names `esp32_sensor` [2, 3, 1] and flags the S1 dropout and the S3 loss with thrusters on. A `sonar_log` file with S2 never replying and S3 stopping at 30 s: both flagged. |
 
 ### 8.3 Changes from the plan above, found while building

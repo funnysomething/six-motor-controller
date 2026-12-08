@@ -23,6 +23,7 @@ import numpy as np
 
 from .. import params as P
 from ..sequence import Sequence, load_sequence, total_seconds
+from ..tank_edges import FEET, LEGS, TankEdges
 from ..allocation import to_pi_order
 from ..calibration.dive import CalibrationDive
 from ..calibration.imu import ImuCorrection
@@ -305,7 +306,7 @@ GENTLE_INTEGRAL_LIMIT_NM = (0.15, 0.15, 0.03)
 
 
 def build_mission(params, args):
-    gentle = args.no_sonar or args.mode in ("height", "tilt")
+    gentle = args.no_sonar or args.mode in ("height", "tilt", "edges")
     bandwidth = getattr(args, "attitude_bandwidth", None)
     if bandwidth is None and gentle:
         bandwidth = TILT_ATTITUDE_BANDWIDTH if args.mode == "tilt" else GENTLE_ATTITUDE_BANDWIDTH
@@ -333,6 +334,11 @@ def build_mission(params, args):
         plan.surface_cal_s = 5.0
     if args.mode == "sequence":
         return Sequence(stab, args.sequence_data)
+    if args.mode == "edges":
+        return TankEdges(stab, start_delay_s=args.start_delay, still_s=plan.surface_cal_s, speed_m_s=args.speed,
+                         floor_m=args.floor_standoff, front_m=args.front_standoff, left_m=args.left_standoff,
+                         legs=args.legs,
+                         expected_m=(args.front_wall * FEET, args.left_wall * FEET, args.floor * FEET))
     if args.mode == "manual":
         return ManualRun(stab, plan, run_seconds=args.hold_seconds)
     if args.mode == "bench":
@@ -373,18 +379,40 @@ def detach(argv, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
-    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual", "sequence"),
+    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual", "sequence", "edges"),
                         help="bench: out of water, pushes back against hand movements from where it rests; "
                              "height: in water, holds level and --hold-height on the down sonar, "
                              "without the calibration dive; tilt: in water, no sonar, holds roll and pitch "
                              "on T3, T4 and T5 only; manual: each thruster at a set percent for --hold-seconds per arm, "
-                             "set with 'set N P' and 'seconds S' on the command port", default="hold")
+                             "set with 'set N P' and 'seconds S' on the command port; "
+                             "edges: in water, no link, goes down to the floor, forward to the front wall, "
+                             "left to the left wall, then back up", default="hold")
     parser.add_argument("--hold-height", type=float,
                         help="metres above the floor (height mode: default the height where the hold starts; "
                              "hold and dive: default 0.40)")
     parser.add_argument("--down-sensor", type=int, choices=(1, 2, 3),
                         help="ESP32 sensor number (1-3) of the sonar that faces down, for this run, "
                              "in place of sonar.esp32_sensor in the parameters")
+    parser.add_argument("--sonar-map", help="ESP32 sensor numbers of the front, left and down sonars, "
+                                            "for example 2,3,1, in place of sonar.esp32_sensor")
+    parser.add_argument("--front-wall", type=float, default=7.0,
+                        help="edges: feet from the vehicle to the front wall at the start (default 7)")
+    parser.add_argument("--floor", type=float, default=3.0,
+                        help="edges: feet from the vehicle down to the floor at the start (default 3)")
+    parser.add_argument("--left-wall", type=float, default=3.0,
+                        help="edges: feet from the vehicle to the left wall at the start (default 3)")
+    parser.add_argument("--front-standoff", type=float, default=0.30,
+                        help="edges: metres from the front sonar to the front wall to stop at (default 0.30)")
+    parser.add_argument("--floor-standoff", type=float, default=0.25,
+                        help="edges: metres from the down sonar to the floor to stop at (default 0.25)")
+    parser.add_argument("--left-standoff", type=float, default=0.30,
+                        help="edges: metres from the left sonar to the left wall to stop at (default 0.30)")
+    parser.add_argument("--speed", type=float, default=0.08,
+                        help="edges: metres per second each target moves (default 0.08, at most 0.10)")
+    parser.add_argument("--legs", default=",".join(LEGS),
+                        help=f"edges: legs in order, any of {', '.join(LEGS)} (default {','.join(LEGS)})")
+    parser.add_argument("--max-active", type=int, choices=range(1, 7), metavar="1-6",
+                        help="most thrusters running at once for this run (default control.max_active_thrusters, 3)")
     parser.add_argument("--hold-seconds", type=float, default=60.0)
     parser.add_argument("--start-delay", type=float, default=2.0,
                         help="seconds after arm before the still period (default 2)")
@@ -462,6 +490,27 @@ def main(argv=None):
     if not 0 <= args.push_down <= MAX_PUSH_DOWN_N:
         parser.error(f"--push-down must be between 0 and {MAX_PUSH_DOWN_N} N")
 
+    if args.sonar_map is not None:
+        try:
+            args.sonar_map = [int(v) for v in args.sonar_map.split(",")]
+        except ValueError:
+            args.sonar_map = []
+        if sorted(args.sonar_map) != [1, 2, 3]:
+            parser.error("--sonar-map needs the ESP32 numbers 1, 2 and 3 once each, front,left,down: e.g. 2,3,1")
+        if args.down_sensor is not None:
+            parser.error("give --sonar-map or --down-sensor, not both")
+    if args.mode == "edges":
+        args.legs = [leg.strip() for leg in args.legs.split(",") if leg.strip()]
+        if not args.legs or any(leg not in LEGS for leg in args.legs) or len(set(args.legs)) != len(args.legs):
+            parser.error(f"--legs takes {', '.join(LEGS)}, each at most once")
+        if not 0.02 <= args.speed <= 0.10:
+            parser.error("--speed must be 0.02-0.10 m/s")
+        for name in ("front_standoff", "floor_standoff", "left_standoff"):
+            if not 0.15 <= getattr(args, name) <= 2.5:
+                parser.error(f"--{name.replace('_', '-')} must be 0.15-2.5 m")
+        args.auto_arm = True
+        if args.start_delay == 2.0:
+            args.start_delay = 10.0  # time to put it in the water after a detached start
     if (args.mode == "sequence") != bool(args.sequence):
         parser.error("--mode sequence and --sequence FILE go together")
     if args.mode == "sequence":
@@ -472,7 +521,7 @@ def main(argv=None):
         args.auto_arm = True
         if args.max_percent is None and "max_percent" in args.sequence_data:
             args.max_percent = float(args.sequence_data["max_percent"])
-    if args.log is None and args.mode in ("tilt", "sequence", "height"):
+    if args.log is None and args.mode in ("tilt", "sequence", "height", "edges"):
         # These runs always keep their log, for reading after the vehicle is back.
         os.makedirs("logs", exist_ok=True)
         name = "seq-" + args.sequence_data.get("name", "run") if args.mode == "sequence" else args.mode
@@ -481,6 +530,16 @@ def main(argv=None):
         return detach(argv if argv is not None else sys.argv[1:], args)
 
     params = P.load(args.params)
+    if args.sonar_map is not None:
+        params["sonar"]["esp32_sensor"] = list(args.sonar_map)
+        print(f"Sonar map for this run: front, left, down = ESP32 sensors {args.sonar_map}")
+    if args.max_active is not None:
+        params["control"]["max_active_thrusters"] = args.max_active
+        print(f"At most {args.max_active} thrusters at once for this run")
+    if args.mode == "edges":
+        # The vehicle is balanced and neutrally buoyant: the motion model
+        # predicts no net buoyancy unless --buoyancy says otherwise.
+        params["hydro"]["net_buoyancy_N"] = 0.0 if args.buoyancy is None else args.buoyancy
     if args.down_sensor is not None:
         # Swap so the down role reads this ESP32 sensor; front and left keep the others.
         order = params["sonar"]["esp32_sensor"]
@@ -497,7 +556,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence", "edges") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:
