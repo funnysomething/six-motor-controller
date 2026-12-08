@@ -7,13 +7,19 @@ heading and a depth correction. It never uses the sonars. Phases:
                  Keep the vehicle out of the water; the video starts here.
     START_DELAY  camera recording: time to put the vehicle in the water, thrusters off
     SURFACE_CAL  still: gyro bias and level, thrusters off. Navigation starts after it; run_s counts from here.
-    SCAN         hold level and turn slowly on the spot. After each full turn with nothing seen, SINK.
-    SINK         level, push down for a few seconds on T3-T5, then SCAN again
-    APPROACH     turn toward the statue; push forward on T1 and T2 when it is near the image centre.
-                 When it sits well above or below the centre, stop and heave on T3-T5 until it is centred.
+    SCAN         hold level; turn 20 deg at 4 deg/s, stop, hold still 2 s for the camera, repeat.
+                 After each full turn with nothing seen, SINK.
+    SINK         level, push down gently for a few seconds on T3-T5, then SCAN again
+    APPROACH     turn toward the statue at up to 4 deg/s; push forward gently on T1 and T2 only when it is
+                 near the image centre and the vehicle is not turning. When it sits well above or below the
+                 centre, stop and heave on T3-T5 until it is centred.
     LOST         statue not seen for a moment: hold the heading, then SCAN toward the side it was last seen
     TOUCH        it fills the frame: a gentle forward push for a few seconds, vision ignored
-    BACK_OFF     a short reverse push, then DONE with the thrusters off
+    BACK_OFF     coast with the thrusters off, then a gentle reverse push, then DONE
+
+Turning is a rate loop on the gyro, not a heading target: the vehicle is light in yaw and coasts for seconds
+after a push, so chasing a heading spun it at 30-77 deg/s in the 2026-12-08 tank run. A turn the other way
+always waits until the current turn has stopped. Turning faster than 15 deg/s for 2 s stops the run.
 
 Turning and pushing forward use T1 and T2 with T3-T5 only for level; heave uses T3-T5 alone. The two never
 run together, so the run fits the 3-thrusters-at-once limit.
@@ -48,29 +54,47 @@ ACTIVE = (SCAN, SINK, APPROACH, LOST, TOUCH, BACK_OFF)
 class ApproachPlan:
     start_delay_s: float = 10.0
     still_s: float = 5.0
-    run_s: float = 180.0  # navigation time: from the end of the still period to giving up
+    run_s: float = 300.0  # navigation time: from the end of the still period to giving up
     vision_wait_s: float = 300.0  # from arming to the first camera frame (a first load can take minutes)
     vision_gap_s: float = 2.0  # no message this long while moving: stop
     focal_px: float = 1283.0  # at 1280 wide: the 965 px lens value times 1.33 for water behind a flat port
-    scan_rate_dps: float = 15.0
-    scan_lead_deg: float = 30.0  # the scan target never runs further than this ahead of the vehicle
+    # Turning. Yaw is light and barely damped: on 2026-12-07 a 0.1 N push on T1 and T2 for 2 s reached
+    # 32-44 deg/s and the vehicle coasted at 11-14 deg/s after it. So the mission sets the turn rate from the
+    # gyro, with a small torque, and stops the turn before it reverses.
+    max_rate_dps: float = 4.0
+    yaw_kp_Nm_per_rad_s: float = 0.15
+    yaw_ki_Nm_per_rad: float = 0.05
+    yaw_integral_Nm: float = 0.006
+    max_yaw_torque_Nm: float = 0.012  # 0.058 N on each of T1 and T2
+    brake_torque_Nm: float = 0.02  # when it turns faster than wanted or the wrong way
+    heading_gain: float = 0.5  # deg/s of turn per degree of heading error
+    heading_deadband_deg: float = 1.5
+    stopped_dps: float = 0.75  # slower than this counts as stopped
+    stopped_hold_s: float = 0.5
+    spin_abort_dps: float = 15.0
+    spin_abort_s: float = 2.0
+    # Scan: turn a step, stop, look, repeat. The camera sees 53 deg across, so 20 deg steps overlap.
+    scan_step_deg: float = 20.0
+    scan_look_s: float = 2.0  # about 11 frames at the 5.7 FPS the Pi recorded on 2026-12-08
     scan_turns: int = 3
-    sink_N: float = 0.3
+    sink_N: float = 0.15
     sink_s: float = 3.0
     confirm_frames: int = 3  # of the last 5 messages, before a scan turns toward a sighting
     lost_s: float = 1.5
-    lost_hold_s: float = 2.0
-    surge_N: float = 0.3  # T1 and T2 together
-    align_deg: float = 12.0  # no forward push past this heading error
+    lost_hold_s: float = 3.0
+    surge_N: float = 0.12  # T1 and T2 together
+    align_deg: float = 6.0  # no forward push past this heading error
+    surge_max_rate_dps: float = 2.0  # nor while turning faster than this
     heave_start_deg: float = 10.0  # statue this far above or below the centre: stop and heave
     heave_stop_deg: float = 4.0
-    heave_N: float = 0.25
+    heave_N: float = 0.12
     heave_max_s: float = 4.0
     touch_fill: float = 0.8  # statue box height over frame height: about 0.3 m from a 25 cm statue
-    touch_N: float = 0.25
-    touch_s: float = 6.0  # no sensor feels the contact: push this long; 0.25 N is the weight of 25 g
-    back_N: float = 0.3
-    back_s: float = 2.5
+    touch_N: float = 0.15
+    touch_s: float = 8.0  # no sensor feels the contact: push this long; 0.15 N is the weight of 15 g
+    coast_s: float = 3.0  # thrusters off between the forward touch and the reverse push
+    back_N: float = 0.15
+    back_s: float = 4.0
     buoyancy_N: float = 0.0  # net buoyancy, positive floats: a steady push down of this much
     max_tilt_deg: float = 45.0
     imu_timeout_s: float = 0.05
@@ -130,8 +154,16 @@ class StatueApproach:
         self.goal_yaw = None
         self.heaving_since = None
         self.scan_dir = 1.0
-        self.scan_target = self.scan_last_yaw = None
+        self.scan_stage = None  # "turn", "stop" or "look"
+        self.scan_stage_since = 0.0
+        self.scan_last_yaw = self.step_start_yaw = None
         self.scan_turned = 0.0
+        self.rate_ref = self.rate = self.yaw_torque = 0.0
+        self.yaw_integral = 0.0
+        self.braking = False
+        self.stopped_since = None
+        self.spinning_since = None
+        self.last_control = None
         self.scans_done = 0
         self.surge = self.heave = 0.0
         self.touched = False
@@ -171,8 +203,10 @@ class StatueApproach:
                                                     elevation_deg=deg(s.elevation), fill=round(s.fill, 3),
                                                     clipped=list(s.clipped)),
             goal_yaw_deg=deg(self.goal_yaw), scan_turned_deg=round(math.degrees(self.scan_turned), 1),
-            scans_done=self.scans_done, surge_N=round(self.surge, 3), heave_N=round(self.heave, 3),
-            heaving=self.heaving_since is not None)
+            scans_done=self.scans_done, scan_stage=self.scan_stage, surge_N=round(self.surge, 3),
+            heave_N=round(self.heave, 3), heaving=self.heaving_since is not None,
+            yaw_rate_dps=round(math.degrees(self.rate), 2), yaw_rate_ref_dps=round(math.degrees(self.rate_ref), 2),
+            yaw_torque_Nm=round(self.yaw_torque, 4), braking=self.braking)
 
     def step(self, now, health):
         plan = self.plan
@@ -302,85 +336,178 @@ class StatueApproach:
 
     def _start_scan(self, now, direction, reason):
         self.scan_dir = direction
-        self.scan_target = self.scan_last_yaw = self.stab.attitude.yaw
         self.scan_turned = 0.0
         self.heaving_since = None
+        self._scan_stage("stop", now)  # stop any turn left from before, then look
         self._enter(SCAN, now, reason)
 
-    def _horizontal(self, yaw, surge):
+    def _scan_stage(self, stage, now):
+        self.scan_stage, self.scan_stage_since = stage, now
+        self.scan_last_yaw = self.step_start_yaw = self.stab.attitude.yaw
+
+    # Turn rate ---------------------------------------------------------------------------
+
+    def _measure_rate(self, now):
+        stab = self.stab
+        self.rate = float(stab.gyro[2] - stab.attitude.bias[2])  # body Z: positive turns to starboard
+        if abs(self.rate) > math.radians(self.plan.spin_abort_dps):
+            if self.spinning_since is None:
+                self.spinning_since = now
+            elif now - self.spinning_since > self.plan.spin_abort_s:
+                return (f"turning at {math.degrees(self.rate):+.0f} deg/s for {self.plan.spin_abort_s:g} s: "
+                        "thrusters off")
+        else:
+            self.spinning_since = None
+        return None
+
+    def _stopped(self, now):
+        """True once the turn rate has stayed under stopped_dps for stopped_hold_s."""
+        if abs(self.rate) >= math.radians(self.plan.stopped_dps):
+            self.stopped_since = None
+            return False
+        if self.stopped_since is None:
+            self.stopped_since = now
+        return now - self.stopped_since >= self.plan.stopped_hold_s
+
+    def _yaw_torque(self, now, rate_ref):
+        """Torque about body Z for this turn rate. A turn the other way is stopped first: the vehicle
+        coasts for seconds after a push, so reversing at once would overshoot."""
+        plan = self.plan
+        dt = 0.02 if self.last_control is None else max(0.0, min(0.1, now - self.last_control))
+        self.last_control = now
+        limit = math.radians(plan.max_rate_dps)
+        rate_ref = max(-limit, min(limit, rate_ref))
+        moving_other_way = rate_ref * self.rate < 0 and abs(self.rate) >= math.radians(plan.stopped_dps)
+        if moving_other_way:
+            self.braking = True
+        if self.braking:
+            rate_ref = 0.0
+            if self._stopped(now):
+                self.braking = False
+        self.rate_ref = rate_ref
+        error = rate_ref - self.rate
+        if self.braking or abs(self.rate) > limit * 1.5:
+            self.yaw_integral = 0.0
+            cap = plan.brake_torque_Nm
+        else:
+            self.yaw_integral += error * dt
+            self.yaw_integral = max(-plan.yaw_integral_Nm / plan.yaw_ki_Nm_per_rad,
+                                    min(plan.yaw_integral_Nm / plan.yaw_ki_Nm_per_rad, self.yaw_integral))
+            cap = plan.max_yaw_torque_Nm
+        torque = plan.yaw_kp_Nm_per_rad_s * error + plan.yaw_ki_Nm_per_rad * self.yaw_integral
+        self.yaw_torque = max(-cap, min(cap, torque))
+        return self.yaw_torque
+
+    def _heading_rate(self, goal_yaw):
+        """Turn rate toward goal_yaw: proportional, capped, zero within the deadband."""
+        if goal_yaw is None:
+            return 0.0
+        error = wrap_pi(goal_yaw - self.stab.attitude.yaw)
+        if abs(error) < math.radians(self.plan.heading_deadband_deg):
+            return 0.0
+        return self.plan.heading_gain * error
+
+    # Thruster sets -----------------------------------------------------------------------
+
+    def _horizontal(self, now, rate_ref, surge):
+        """Level on T3-T5; turn rate and forward push on T1 and T2."""
         stab = self.stab
         stab.healthy[:] = True
-        stab.control_yaw = True
-        stab.target = Target(yaw=yaw, hold_yaw=True)
+        stab.control_yaw = False  # the mission's own rate loop turns the vehicle
+        stab.target = Target(yaw=stab.attitude.yaw, hold_yaw=False)
+        torque = self._yaw_torque(now, rate_ref)
         self.surge, self.heave = surge, 0.0
         # Body X forward, Z down: a positive buoyancy needs a downward (positive Z) push.
-        return np.array([surge, 0.0, self.plan.buoyancy_N, 0, 0, 0])
+        return np.array([surge, 0.0, self.plan.buoyancy_N, 0, 0, torque])
 
-    def _vertical(self, down_N):
+    def _vertical(self, now, down_N):
+        """Level and heave on T3-T5 alone; T1 and T2 off, so the vehicle coasts in yaw."""
         stab = self.stab
         stab.healthy[:] = False
         stab.healthy[list(VERTICAL_THRUSTERS)] = True
         stab.control_yaw = False
         stab.target = Target(yaw=stab.attitude.yaw, hold_yaw=False)
+        self.yaw_integral = 0.0
+        self.rate_ref = self.yaw_torque = 0.0
+        self.last_control = now
         self.surge, self.heave = 0.0, down_N
         return np.array([0.0, 0.0, down_N + self.plan.buoyancy_N, 0, 0, 0])
 
+    # Phases ------------------------------------------------------------------------------
+
     def _control(self, now):
         plan = self.plan
+        fault = self._measure_rate(now)
+        if fault:
+            self.abort(now, fault)
+            return self._idle(now)
         elapsed = now - self.mode_since
         yaw = self.stab.attitude.yaw
-        extra = None
         if self.mode == SCAN:
-            step = wrap_pi(yaw - self.scan_last_yaw)
-            self.scan_last_yaw = yaw
-            self.scan_turned += step * self.scan_dir if step * self.scan_dir > 0 else 0.0
-            dt = 0.02 if self.stab.last_step is None else min(0.1, now - self.stab.last_step)
-            self.scan_target = self.scan_target + self.scan_dir * math.radians(plan.scan_rate_dps) * dt
-            lead = wrap_pi(self.scan_target - yaw) * self.scan_dir
-            if lead > math.radians(plan.scan_lead_deg):
-                self.scan_target = yaw + self.scan_dir * math.radians(plan.scan_lead_deg)
-            if self.scan_turned >= 2 * math.pi:
-                self.scans_done += 1
-                if self.scans_done >= plan.scan_turns:
-                    self._enter(DONE, now, f"statue not found in {plan.scan_turns} turns")
-                    return self._idle(now)
-                self._enter(SINK, now, f"turn {self.scans_done} found nothing: sinking {plan.sink_s:g} s")
-                extra = self._vertical(plan.sink_N)
-            else:
-                extra = self._horizontal(wrap_pi(self.scan_target), 0.0)
+            extra = self._scan(now, yaw)
         elif self.mode == SINK:
             if elapsed >= plan.sink_s:
                 direction = self.scan_dir
                 if self.sighting is not None and self.seen and self.seen[-1]:
                     direction = 1.0 if wrap_pi(self.goal_yaw - yaw) >= 0 else -1.0
                 self._start_scan(now, direction, f"scan {self.scans_done + 1} of {plan.scan_turns}")
-                extra = self._horizontal(yaw, 0.0)
+                extra = self._horizontal(now, 0.0, 0.0)
             else:
-                extra = self._vertical(plan.sink_N)
+                extra = self._vertical(now, plan.sink_N)
         elif self.mode == APPROACH:
             extra = self._approach(now, yaw)
         elif self.mode == LOST:
             if elapsed >= plan.lost_hold_s:
                 side = 1.0 if self.sighting is None or self.sighting.bearing >= 0 else -1.0
                 self._start_scan(now, side, "statue lost: scanning toward where it was last seen")
-            extra = self._horizontal(self.goal_yaw if self.goal_yaw is not None else yaw, 0.0)
+            extra = self._horizontal(now, self._heading_rate(self.goal_yaw), 0.0)
         elif self.mode == TOUCH:
             if elapsed >= plan.touch_s:
                 self.touched = True
-                self._enter(BACK_OFF, now, "touched: backing off")
-                extra = self._horizontal(self.goal_yaw, -plan.back_N)
+                self._enter(BACK_OFF, now, f"touched: coasting {plan.coast_s:g} s, then backing off")
+                extra = self._horizontal(now, self._heading_rate(self.goal_yaw), 0.0)
             else:
-                extra = self._horizontal(self.goal_yaw, plan.touch_N)
+                extra = self._horizontal(now, self._heading_rate(self.goal_yaw), plan.touch_N)
         elif self.mode == BACK_OFF:
-            if elapsed >= plan.back_s:
+            if elapsed >= plan.coast_s + plan.back_s:
                 self._enter(DONE, now, "touched the statue and backed off")
                 return self._idle(now)
-            extra = self._horizontal(self.goal_yaw, -plan.back_N)
+            # Coast first: the forward drift dies down before the push the other way.
+            surge = 0.0 if elapsed < plan.coast_s else -plan.back_N
+            extra = self._horizontal(now, self._heading_rate(self.goal_yaw), surge)
         if self.mode not in ACTIVE:
             return self._idle(now)
         self.controlling = True
         percents, self.last_info = self.stab.step(now, control_position=False, extra_wrench=extra)
         return percents
+
+    def _scan(self, now, yaw):
+        """Turn scan_step_deg at max_rate_dps, stop, look for scan_look_s, repeat."""
+        plan = self.plan
+        if self.scan_stage == "turn":
+            step = wrap_pi(yaw - self.scan_last_yaw) * self.scan_dir
+            self.scan_last_yaw = yaw
+            self.scan_turned += max(0.0, step)
+            if wrap_pi(yaw - self.step_start_yaw) * self.scan_dir >= math.radians(plan.scan_step_deg):
+                self._scan_stage("stop", now)
+            else:
+                return self._horizontal(now, self.scan_dir * math.radians(plan.max_rate_dps), 0.0)
+        if self.scan_stage == "stop":
+            if self._stopped(now):
+                self._scan_stage("look", now)
+            return self._horizontal(now, 0.0, 0.0)
+        # look: hold still for the camera
+        if now - self.scan_stage_since < plan.scan_look_s:
+            return self._horizontal(now, 0.0, 0.0)
+        if self.scan_turned >= 2 * math.pi:
+            self.scans_done += 1
+            if self.scans_done >= plan.scan_turns:
+                self._enter(DONE, now, f"statue not found in {plan.scan_turns} turns")
+                return None
+            self._enter(SINK, now, f"turn {self.scans_done} found nothing: sinking {plan.sink_s:g} s")
+            return self._vertical(now, plan.sink_N)
+        self._scan_stage("turn", now)
+        return self._horizontal(now, self.scan_dir * math.radians(plan.max_rate_dps), 0.0)
 
     def _approach(self, now, yaw):
         plan = self.plan
@@ -388,7 +515,7 @@ class StatueApproach:
         if s is None or now - s.t > plan.lost_s:  # s.t is the frame's time.monotonic(), controlsd's clock
             self.heaving_since = None
             self._enter(LOST, now, "statue out of view: holding heading")
-            return self._horizontal(self.goal_yaw if self.goal_yaw is not None else yaw, 0.0)
+            return self._horizontal(now, self._heading_rate(self.goal_yaw), 0.0)
         elevation = s.elevation
         if self.heaving_since is None and abs(elevation) > math.radians(plan.heave_start_deg):
             self.heaving_since = now
@@ -397,14 +524,15 @@ class StatueApproach:
                 self.heaving_since = None
             else:
                 scale = min(1.0, abs(elevation) / math.radians(2 * plan.heave_start_deg))
-                return self._vertical(math.copysign(plan.heave_N * max(0.4, scale), elevation))
+                return self._vertical(now, math.copysign(plan.heave_N * max(0.5, scale), elevation))
         error = abs(wrap_pi(self.goal_yaw - yaw))
-        surge = plan.surge_N * max(0.0, 1.0 - error / math.radians(plan.align_deg))
-        # Slow down as it grows in the frame.
-        surge *= 1.0 - 0.5 * min(1.0, s.fill / plan.touch_fill)
-        return self._horizontal(self.goal_yaw, surge)
+        surge = 0.0
+        if not self.braking and abs(self.rate) < math.radians(plan.surge_max_rate_dps):
+            surge = plan.surge_N * max(0.0, 1.0 - error / math.radians(plan.align_deg))
+            surge *= 1.0 - 0.5 * min(1.0, s.fill / plan.touch_fill)  # slower as it grows in the frame
+        return self._horizontal(now, self._heading_rate(self.goal_yaw), surge)
 
     def _idle(self, now):
         self.controlling = False
-        self.surge = self.heave = 0.0
+        self.surge = self.heave = self.yaw_torque = 0.0
         return self.stab.idle(now)

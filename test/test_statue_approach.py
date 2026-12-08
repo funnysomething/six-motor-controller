@@ -131,12 +131,14 @@ class StatueCamera:
         return ready
 
 
-def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=260,
-                 hold_seconds=180.0, **camera):
+def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=500,
+                 hold_seconds=300.0, plant_hydro=None, **camera):
     """The mission through controlsd's Runtime and the plant. Returns (mission, camera, plant, log lines)."""
     wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
     params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
-    plant = Plant(params, position=start, euler=(0.0, 0.0, math.radians(yaw_deg)))
+    truth = params if plant_hydro is None else P.make_params({"motor": wiring, "hydro": dict(
+        {"net_buoyancy_N": 0.0}, **plant_hydro)})
+    plant = Plant(truth, position=start, euler=(0.0, 0.0, math.radians(yaw_deg)))
     clock = PlantClock(plant)
     cam = StatueCamera(plant, clock, statue, **camera)
     args = argparse.Namespace(mode="statue", no_sonar=False, attitude_bandwidth=None, hold_height=None,
@@ -191,6 +193,43 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertLess(cam.closest_m, 0.08)
         self.assertLessEqual(most, 3)
 
+    def test_slow_turns_on_a_light_barely_damped_vehicle(self):
+        # Like the vehicle on 2026-12-07: half the yaw inertia and almost no yaw drag, so it coasts.
+        light = dict(i_eff=[0.029, 0.070, 0.04], ang_drag_lin=[0.08, 0.12, 0.02], ang_drag_quad=[0.10, 0.18, 0.02])
+        mission, cam, _, lines, most, _ = run_approach(yaw_deg=180.0, plant_hydro=light)
+        self.assertTrue(mission.touched, mission.reason)
+        moving = [line for line in lines if line["statue_phase"] in (SCAN, APPROACH, TOUCH, BACK_OFF)]
+        self.assertLess(max(abs(line["yaw_rate_dps"]) for line in moving), 5.0)  # 30-77 deg/s in the tank
+        looks = [line for line in moving if line["scan_stage"] == "look"]
+        self.assertTrue(looks)
+        self.assertLess(max(abs(line["yaw_rate_dps"]) for line in looks), 1.5)  # still while the camera looks
+        for before, after in zip(moving, moving[1:]):
+            if before["yaw_rate_dps"] * after["yaw_rate_dps"] < 0:  # never reverses while turning
+                self.assertLess(abs(before["yaw_rate_dps"]), 1.0)
+        self.assertLessEqual(most, 3)
+
+    def test_turning_the_other_way_brakes_first(self):
+        from raspberry_pi.stabilization.control import Stabilizer
+        mission = StatueApproach(Stabilizer(P.make_params()), None)
+        mission.rate = math.radians(10)
+        torque = mission._yaw_torque(0.0, math.radians(-4))
+        self.assertTrue(mission.braking)
+        self.assertEqual(mission.rate_ref, 0.0)
+        self.assertLess(torque, 0)  # opposes the turn
+        self.assertGreaterEqual(torque, -mission.plan.brake_torque_Nm)
+        mission.rate = math.radians(0.2)
+        for i in range(1, 40):  # stopped for stopped_hold_s, then the new turn may start
+            torque = mission._yaw_torque(i * 0.02, math.radians(-4))
+        self.assertFalse(mission.braking)
+        self.assertLess(mission.rate_ref, 0)
+
+    def test_spinning_stops_the_run(self):
+        from raspberry_pi.stabilization.control import Stabilizer
+        mission = StatueApproach(Stabilizer(P.make_params()), None)
+        mission.stab.gyro = np.array([0.0, 0.0, math.radians(20)])
+        self.assertIsNone(mission._measure_rate(0.0))
+        self.assertIn("turning at +20 deg/s", mission._measure_rate(2.1))
+
     def test_camera_focal_off_by_a_third_still_touches(self):
         # The focal length in water is an estimate: steering must not depend on it being right.
         mission, cam, _, _, _, _ = run_approach(yaw_deg=40.0, focal=965.0)
@@ -198,7 +237,7 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertLess(cam.closest_m, 0.08)
 
     def test_no_statue_scans_sinks_and_gives_up(self):
-        mission, _, plant, lines, most, _ = run_approach(statue=None, seconds=200)
+        mission, _, plant, lines, most, _ = run_approach(statue=None, hold_seconds=900, seconds=1000)
         self.assertEqual(mission.mode, DONE)
         self.assertIn("not found", mission.reason)
         self.assertEqual(mission.scans_done, 3)
