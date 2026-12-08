@@ -48,7 +48,8 @@ class ThrustMap:
     """
 
     def __init__(self, max_forward_N, reverse_ratio, deadband_pct, forward_sign,
-                 polarity=1, water_scale=1.0, forward_table=None, reverse_table=None, max_percent=100.0):
+                 polarity=1, water_scale=1.0, forward_table=None, reverse_table=None, max_percent=100.0,
+                 reverse_scale=1.0):
         self.max_forward = max_forward_N
         self.max_percent = max_percent
         self.reverse_ratio = reverse_ratio
@@ -56,6 +57,9 @@ class ThrustMap:
         self.forward_sign = forward_sign
         self.polarity = polarity
         self.water_scale = water_scale
+        # Extra factor on reverse thrust only, for a thruster that is stronger (above 1) or
+        # weaker (below 1) in reverse than reverse_ratio says.
+        self.reverse_scale = reverse_scale
         self.scale = 1.0  # online battery and wear correction
         self.tables = {1: forward_table, -1: reverse_table}
 
@@ -65,8 +69,11 @@ class ThrustMap:
         rev = abs(self.to_force(-self.max_percent * self.polarity))
         return (-rev, fwd) if self.forward_sign > 0 else (-fwd, rev)
 
+    def _gain(self, direction):
+        return self.water_scale * self.scale * (1.0 if direction > 0 else self.reverse_scale)
+
     def _peak(self, direction):
-        peak = self.max_forward * self.water_scale * self.scale
+        peak = self.max_forward * self._gain(direction)
         return peak if direction > 0 else peak * self.reverse_ratio
 
     def to_percent(self, force):
@@ -74,7 +81,7 @@ class ThrustMap:
             return 0.0
         direction = 1 if force * self.forward_sign > 0 else -1
         table = self.tables[direction]
-        magnitude = abs(force) / (self.water_scale * self.scale)
+        magnitude = abs(force) / self._gain(direction)
         if table:
             pct, newtons = zip(*table)
             percent = float(np.interp(magnitude, newtons, pct))
@@ -98,7 +105,7 @@ class ThrustMap:
             x = max(0.0, (magnitude_pct / 100.0 - self.deadband) / (1 - self.deadband))
             peak = self.max_forward if direction > 0 else self.max_forward * self.reverse_ratio
             magnitude = peak * x * x
-        return direction * self.forward_sign * magnitude * self.water_scale * self.scale
+        return direction * self.forward_sign * magnitude * self._gain(direction)
 
 
 def thrust_maps(params):
@@ -108,7 +115,7 @@ def thrust_maps(params):
         maps.append(ThrustMap(motor["max_forward_N"], motor["reverse_ratio"], motor["deadband_pct"],
                               thruster["forward_sign"], motor["polarity"][i], motor["water_scale"][i],
                               thruster.get("forward_table"), thruster.get("reverse_table"),
-                              motor["max_percent"]))
+                              motor["max_percent"], motor["reverse_scale"][i]))
     return maps
 
 

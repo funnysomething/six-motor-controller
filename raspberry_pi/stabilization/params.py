@@ -71,6 +71,11 @@ DEFAULTS = {
         "map_verified": False,
         "polarity": [1, 1, 1, 1, 1, 1],
         "water_scale": [1.0] * 6,
+        # Reverse thrust factor per thruster, on top of reverse_ratio and water_scale.
+        # T6 sits 6.5 cm below the centre, so a sideways push also rolls the vehicle.
+        # In the 2026-12-07 dof_check run its port (reverse) push rolled it at 25 deg/s^2
+        # against 17 for the same starboard push: 1.47 times as strong.
+        "reverse_scale": [1.0, 1.0, 1.0, 1.0, 1.0, 1.47],
         "measured_reversal_s": None,
         "verified": False,
     },
@@ -162,11 +167,13 @@ def validate(params):
     thrusters = params["thrusters"]
     if len(thrusters) != 6:
         raise ValueError("Six thrusters are required")
-    for key in ("polarity", "water_scale"):
+    for key in ("polarity", "water_scale", "reverse_scale"):
         if len(params["motor"][key]) != 6:
             raise ValueError(f"motor.{key} needs six values")
     if sorted(params["motor"]["pi_motor"]) != [1, 2, 3, 4, 5, 6]:
         raise ValueError("motor.pi_motor must use each Pi motor 1-6 exactly once")
+    if any(not 0.2 <= v <= 3.0 for v in params["motor"]["reverse_scale"]):
+        raise ValueError("motor.reverse_scale values must be 0.2-3.0")
     if any(p not in (1, -1) for p in params["motor"]["polarity"]):
         raise ValueError("motor.polarity values must be 1 or -1")
     for key in ("m_eff", "i_eff", "drag_lin", "drag_quad"):
