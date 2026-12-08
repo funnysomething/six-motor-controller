@@ -124,6 +124,12 @@ class ApproachPlan:
     coast_s: float = 3.0  # thrusters off between the forward touch and the reverse push
     back_N: float = 0.15
     back_s: float = 4.0
+    # Small pushes as pulses (Pulser). The motors were only ever seen to move the vehicle at about 29% PWM,
+    # 0.1 N each (dof_check, 2026-12-07); the rate loop and the lift asked for 18-24%, and in the tank the
+    # vehicle only drifted right and sank. Each pulse is min_push_N on each thruster that makes it.
+    min_push_N: float = 0.1
+    pulse_s: float = 0.15  # a 0.15 s yaw pulse changes the turn rate about 3 deg/s
+    yaw_arm_m: float = 0.103  # T1 and T2 either side of the centre: torque = 2 * push * arm
     buoyancy_N: float = 0.0  # net buoyancy, positive floats: a steady push down of this much
     # The vehicle sank slowly while sweeping on 2026-12-08. Lifting needs T3-T5 together, and turning needs
     # T1 and T2, more than the 3 thrusters allowed at once, so the sweep lifts in bursts: every
@@ -131,7 +137,7 @@ class ApproachPlan:
     # about a quarter of scan_lift_N on average. Approach centres the statue with its own heave.
     scan_lift_N: float = 0.08
     lift_every_s: float = 6.0
-    lift_s: float = 2.0
+    lift_s: float = 2.0  # about 0.02 N up on average, sent as 0.3 N pulses on T3-T5
     imu_timeout_s: float = 0.05
     max_pressure_rise_hPa: float = 20.0
 
@@ -173,6 +179,39 @@ def pick_statue(message, focal_px, any_statue=False, keep_id=None):
                     bearing=math.atan2((x0 + x1) / 2 - width / 2, focal),
                     elevation=math.atan2((y0 + y1) / 2 - height / 2, focal),
                     fill=(y1 - y0) / height, clipped=tuple(track.get("clipped", ())))
+
+
+class Pulser:
+    """Sends a push too small to spin the propellers as short pulses that do spin them.
+
+    A push at or above `amplitude` passes through. A smaller one is summed over time, and each time the
+    sum reaches amplitude * pulse_s a pulse of `amplitude` runs for pulse_s, so the average push is the
+    one asked for.
+    """
+
+    def __init__(self, amplitude, pulse_s):
+        self.amplitude, self.pulse_s = amplitude, pulse_s
+        self.reset()
+
+    def reset(self):
+        self.sum, self.until, self.sign, self.last = 0.0, -math.inf, 0.0, None
+
+    def __call__(self, now, value):
+        dt = 0.02 if self.last is None else max(0.0, min(0.1, now - self.last))
+        self.last = now
+        if self.amplitude <= 0 or abs(value) >= self.amplitude:
+            self.sum, self.until = 0.0, -math.inf
+            return value
+        self.sum += value * dt
+        if now < self.until:
+            return self.sign * self.amplitude
+        quantum = self.amplitude * self.pulse_s
+        if abs(self.sum) >= quantum:
+            self.sign = math.copysign(1.0, self.sum)
+            self.sum -= self.sign * quantum
+            self.until = now + self.pulse_s
+            return self.sign * self.amplitude
+        return 0.0
 
 
 BENCH_STILL_STD = 0.01  # rad/s: sitting on a bench; handling it is far more
@@ -256,6 +295,11 @@ class StatueApproach:
         self.sweeps_done = 0
         self.surge = self.heave = 0.0
         self.touched = False
+        p = self.plan
+        self.yaw_pulse = Pulser(2 * p.min_push_N * p.yaw_arm_m, p.pulse_s)
+        self.surge_pulse = Pulser(2 * p.min_push_N, p.pulse_s)  # T1 and T2
+        self.heave_pulse = Pulser(3 * p.min_push_N, p.pulse_s)  # T3-T5
+        self.yaw_sent = self.surge_sent = self.heave_sent = 0.0
         self.bench_bias = None  # set by controlsd from BenchGyro, body axes
         self.bias_source = None
 
@@ -298,7 +342,8 @@ class StatueApproach:
             surge_N=round(self.surge, 3),
             heave_N=round(self.heave, 3), heaving=self.heaving_since is not None,
             yaw_rate_dps=round(math.degrees(self.rate), 2), yaw_rate_raw_dps=round(math.degrees(self.raw_rate), 2), yaw_rate_ref_dps=round(math.degrees(self.rate_ref), 2),
-            yaw_torque_Nm=round(self.yaw_torque, 4), braking=self.braking, gyro_bias_source=self.bias_source)
+            yaw_torque_Nm=round(self.yaw_torque, 4), yaw_sent_Nm=round(self.yaw_sent, 4),
+            surge_sent_N=round(self.surge_sent, 3), heave_sent_N=round(self.heave_sent, 3), braking=self.braking, gyro_bias_source=self.bias_source)
 
     def step(self, now, health):
         plan = self.plan
@@ -537,8 +582,11 @@ class StatueApproach:
         stab.target = Target(yaw=stab.attitude.yaw, hold_yaw=False)
         torque = self._yaw_torque(now, rate_ref)
         self.surge, self.heave = surge, 0.0
+        self.yaw_sent = self.yaw_pulse(now, torque)
+        self.surge_sent = self.surge_pulse(now, surge)
+        self.heave_sent = 0.0  # the lift's sum is kept for the next burst
         # Body X forward, Z down: a positive buoyancy needs a downward (positive Z) push.
-        return np.array([surge, 0.0, self.plan.buoyancy_N, 0, 0, torque])
+        return np.array([self.surge_sent, 0.0, self.plan.buoyancy_N, 0, 0, self.yaw_sent])
 
     def _vertical(self, now, down_N):
         """Level and heave on T3-T5 alone; T1 and T2 off, so the vehicle coasts in yaw."""
@@ -551,7 +599,9 @@ class StatueApproach:
         self.rate_ref = self.yaw_torque = 0.0
         self.last_control = now
         self.surge, self.heave = 0.0, down_N
-        return np.array([0.0, 0.0, down_N + self.plan.buoyancy_N, 0, 0, 0])
+        self.yaw_sent = self.surge_sent = 0.0
+        self.heave_sent = self.heave_pulse(now, down_N + self.plan.buoyancy_N)
+        return np.array([0.0, 0.0, self.heave_sent, 0, 0, 0])
 
     # Phases ------------------------------------------------------------------------------
 

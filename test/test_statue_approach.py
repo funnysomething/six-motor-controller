@@ -149,19 +149,21 @@ TANK = dict(plant_hydro=dict(i_eff=[0.029, 0.070, 0.04], ang_drag_lin=[0.08, 0.1
 
 def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=500,
                  hold_seconds=300.0, plant_hydro=None, gyro_noise=0.002, yaw_drift_Nm=0.0, bench=True,
-                 scan_lift=ApproachPlan.scan_lift_N, any_statue=False, **camera):
+                 scan_lift=ApproachPlan.scan_lift_N, any_statue=False, plant_motor=None,
+                 min_push=ApproachPlan.min_push_N, motor_start_pct=0.0, **camera):
     """The mission through controlsd's Runtime and the plant. Returns (mission, camera, plant, log lines)."""
     wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
     params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
     # The vehicle sinks slowly (2026-12-08), which the sweep's lift is set against.
-    truth = P.make_params({"motor": wiring, "hydro": dict({"net_buoyancy_N": SINKS_N}, **(plant_hydro or {}))})
+    truth = P.make_params({"motor": dict(wiring, **(plant_motor or {})),
+                           "hydro": dict({"net_buoyancy_N": SINKS_N}, **(plant_hydro or {}))})
     plant = Plant(truth, position=start, euler=(0.0, 0.0, math.radians(yaw_deg)))
     clock = PlantClock(plant)
     cam = StatueCamera(plant, clock, statue, **camera)
     args = argparse.Namespace(mode="statue", no_sonar=False, attitude_bandwidth=None, hold_height=None,
                               hold_seconds=hold_seconds, start_delay=1.0, push_down=0.0, push_up=0.0, still_seconds=2.0,
                               buoyancy=None, camera_focal=ApproachPlan.focal_px, vision_inbox=cam,
-                              scan_lift=scan_lift, any_statue=any_statue)
+                              scan_lift=scan_lift, any_statue=any_statue, min_push=min_push)
     mission = controlsd.build_mission(params, args)
     if bench:  # controlsd reads the bias on the bench while the camera loads
         mission.bench_bias = plant.gyro_bias.copy()
@@ -179,7 +181,8 @@ def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0
 
     def watch(percents):
         active.append(sum(1 for p in percents if p))
-        original(percents)
+        # A motor that does not start below motor_start_pct PWM, and gives its usual thrust above it.
+        original([0.0 if abs(p) < motor_start_pct else p for p in percents])
 
     plant.set_percents = watch
     with contextlib.redirect_stdout(io.StringIO()):
@@ -227,6 +230,30 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertLess(-plant.p[2], 0.1)  # without the lift it sinks to the floor
         self.assertLessEqual(most, 3)
 
+    def test_motors_that_start_late_still_sweep_both_ways_and_lift(self):
+        # In the tank it only drifted right and sank: the turns and the lift asked for 18-24% PWM, and
+        # the motors were only ever seen to move it at about 29%. Pulses at that level move it.
+        mission, _, plant, lines, most, _ = run_approach(statue=None, hold_seconds=150, seconds=170,
+                                                         motor_start_pct=26, **TANK)
+        offsets = [line["scan_offset_deg"] for line in lines if line["statue_phase"] == SCAN]
+        self.assertGreater(max(offsets), 40)
+        self.assertLess(min(offsets), -40)
+        self.assertGreater(-plant.p[2], 0.3)  # held up against the slow sink
+        _, _, plant, lines, _, _ = run_approach(statue=None, hold_seconds=150, seconds=170, motor_start_pct=26,
+                                                min_push=0.0, **TANK)
+        offsets = [line["scan_offset_deg"] for line in lines if line["statue_phase"] == SCAN]
+        self.assertGreater(min(offsets), -10)  # without pulses: no turn to port
+        self.assertLess(-plant.p[2], 0.1)  # and no lift
+        self.assertLessEqual(most, 3)
+
+    def test_pulses_average_to_the_push_asked_for(self):
+        from raspberry_pi.stabilization.statue_approach import Pulser
+        pulse = Pulser(0.2, 0.15)
+        sent = [pulse(i * 0.02, 0.05) for i in range(500)]
+        self.assertEqual(set(sent), {0.0, 0.2})
+        self.assertAlmostEqual(sum(sent) * 0.02 / 10.0, 0.05, delta=0.005)
+        self.assertEqual(Pulser(0.2, 0.15)(0.0, -0.3), -0.3)  # a big push passes through
+
     def test_looks_ahead_first_then_sweeps_both_ways(self):
         mission, _, _, lines, _, _ = run_approach(statue=None, hold_seconds=150, seconds=250, **TANK)
         scan = [line for line in lines if line["statue_phase"] == SCAN]
@@ -245,7 +272,7 @@ class ClosedLoopTest(unittest.TestCase):
         mission, cam, _, lines, most, _ = run_approach(yaw_deg=60.0, **TANK)
         self.assertTrue(mission.touched, mission.reason)
         moving = [line for line in lines if line["statue_phase"] in (SCAN, APPROACH, TOUCH, BACK_OFF)]
-        self.assertLess(max(abs(line["yaw_rate_dps"]) for line in moving), 8.0)  # 30-77 deg/s in the tank
+        self.assertLess(max(abs(line["yaw_rate_dps"]) for line in moving), 12.0)  # 30-77 deg/s in the tank
         for before, after in zip(moving, moving[1:]):
             if before["yaw_rate_dps"] * after["yaw_rate_dps"] < 0:  # never reverses while turning
                 self.assertLess(abs(before["yaw_rate_dps"]), 2.0)
