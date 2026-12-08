@@ -9,6 +9,7 @@ JSON line per frame with timings. It never sends motor commands. See testudo_tra
 import argparse
 import json
 import math
+import os
 import multiprocessing
 from multiprocessing import shared_memory
 from pathlib import Path
@@ -43,6 +44,8 @@ def parse_args(argv=None):
     parser.add_argument('--focal', type=float, default=965.,
                         help='pixels at 1280 wide; nominal lens value, not an underwater calibration')
     parser.add_argument('--video', type=Path, help='optional annotated .mp4 (costs Pi CPU)')
+    parser.add_argument('--watch-pid', type=int,
+                        help='stop, closing the log and video, once this process has ended (controlsd sets it)')
     args = parser.parse_args(argv)
     if not args.model.is_file():
         parser.error(f'{args.model} not found; package packerOut.zip with imx500-package first')
@@ -245,6 +248,16 @@ def draw(image, found, tracked, hoop, camera):
     return view
 
 
+def process_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, owned by another user
+    return True
+
+
 def run(args):
     from picamera2 import Picamera2
     from picamera2.devices import IMX500
@@ -316,10 +329,15 @@ def run(args):
                     if writer is None:
                         writer = cv2.VideoWriter(str(args.video), cv2.VideoWriter_fourcc(*'mp4v'), args.fps,
                                                  (args.width, args.height))
-                    writer.write(draw(image, found, tracked, hoop, pipeline.camera))
+                    view = draw(image, found, tracked, hoop, pipeline.camera)
+                    # Run time on every frame: the video plays at --fps even when the Pi records fewer.
+                    cv2.putText(view, f't {begin + t:.2f} s  run {t:6.2f} s', (12, args.height - 16), 0, .8,
+                                (255, 255, 255), 2)
+                    writer.write(view)
                     timing['video_ms'] = (time.perf_counter() - started) * 1e3
                 state = record(found, tracked, hoop, timing, t, metadata.get('SensorTimestamp', 0), hoop_t)
                 state['network_output'] = outputs is not None
+                state['t_mono'] = round(begin + t, 4)  # time.monotonic(), the clock of controlsd's "t"
                 log.write(json.dumps(state) + '\n')
                 frames += 1
                 window_frames += 1
@@ -330,6 +348,9 @@ def run(args):
                           f"({len(tracked)} seen) | hoop {state['hoop']['state']} | detections {len(found)} | "
                           f"no network output {missing} | ms {shown}", flush=True)
                     window_start, window_frames = now, 0
+                if args.watch_pid is not None and not process_alive(args.watch_pid):
+                    print(f'Process {args.watch_pid} has ended; stopping.', flush=True)
+                    break
     finally:
         camera.stop()
         if worker is not None:

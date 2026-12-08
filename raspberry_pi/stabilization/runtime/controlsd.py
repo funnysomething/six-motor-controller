@@ -357,6 +357,15 @@ def build_mission(params, args):
     return Supervisor(stab, plan)
 
 
+def start_vision(args):
+    """Record the AI camera for this run unless --no-vision; None when it is off or cannot start."""
+    if args.no_vision:
+        return None
+    from .vision_recorder import VisionRecorder
+    stem = args.log or time.strftime(f"logs/{args.mode}-%Y%m%d-%H%M%S.jsonl")
+    return VisionRecorder(stem, hoop=not args.vision_no_hoop).start()
+
+
 def detach(argv, args):
     """Start this command again in a new session, so losing ssh or Wi-Fi cannot stop it."""
     os.makedirs("logs", exist_ok=True)
@@ -465,6 +474,11 @@ def main(argv=None):
     parser.add_argument("--gpiochip", type=int)
     parser.add_argument("--pwm-map", help="ESP32 PWM channels for Pi motors 1-6, as in motor_control.py")
     parser.add_argument("--realtime", action="store_true", help="SCHED_FIFO priority (needs root or CAP_SYS_NICE)")
+    parser.add_argument("--no-vision", action="store_true",
+                        help="do not record the AI camera; by default every run saves <log>-vision.mp4 and "
+                             "<log>-vision.jsonl from the segmentation model on the IMX500")
+    parser.add_argument("--vision-no-hoop", action="store_true",
+                        help="record statues only, without the hoop tracker (less Pi CPU)")
     args = parser.parse_args(argv)
     if args.max_percent is not None and not 10 <= args.max_percent <= 100:
         parser.error("--max-percent must be 10-100")
@@ -601,6 +615,9 @@ def main(argv=None):
     outputs = []
     server = None
     released_safely = False
+    # Start the camera before the ESP32 and IMU: its network takes tens of seconds to load (minutes the first
+    # time), which overlaps the start delay. It is its own low-priority process and never drives a motor.
+    vision = start_vision(args)
     try:
         with SMBus(args.bus) as bus:
             link = Esp32Link(bus, i2c_msg, mc.I2C_ADDRESS, pwm_map)
@@ -660,6 +677,8 @@ def main(argv=None):
         pin_factory.close()
         if log is not None:
             log.close()
+        if vision is not None:
+            vision.stop()  # last: the thrusters are already off and DIR released
     return 0
 
 

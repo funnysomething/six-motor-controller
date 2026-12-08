@@ -678,6 +678,21 @@ python3 -m raspberry_pi.stabilization.runtime.sequence_report logs/edges-<time>.
 
 The report gives a line per leg: its time, each sonar's range at its start and end, and the peak thruster percent. It adds the position spread in the corner hold, the time each axis had no sonar fix, and the sonar section.
 
+**Camera recording in every run.** `controlsd` records the AI camera for every run, in every mode, unless `--no-vision` is given. Nothing else changes in the command:
+
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode sequence \
+        --sequence raspberry_pi/stabilization/sequences/dof_check.json --detach
+
+Next to the run's log, for example `logs/seq-dof_check-<time>.jsonl`, it writes three files:
+
+- `...-vision.mp4`: the camera view with the statue boxes, the masks and the hoop rims drawn on it, and each frame's time.
+- `...-vision.jsonl`: one line per frame with the detections, statue tracks, hoop state and timings. Its `t_mono` field is `time.monotonic()`, the same clock as the run log's `t`, so a frame and a control step at the same time have the same value.
+- `...-vision.out`: the runner's messages, such as the frame rate each second and any camera error.
+
+`controlsd` starts `raspberry_pi/run_imx500_seg.sh` as a separate process before it opens the ESP32 link. The segmentation network runs on the IMX500 chip, and the Pi runs the statue rules and the hoop tracker at `nice` 10, below the control loop. The network takes about 45 s to load the first time after boot, which overlaps the start delay, so the first seconds of a run can be missing from the video. Vision never sends a motor command. If the camera, the model or the launcher is missing, `controlsd` prints why and runs without video. When the run ends, `controlsd` turns the thrusters off first, then stops the runner, which closes the video. If `controlsd` is killed outright, the runner notices within one frame that `controlsd` has ended and stops itself.
+
+`--vision-no-hoop` records statues only and leaves out the hoop tracker, which uses the most Pi CPU. Check `overruns` in the run log the first time vision runs alongside a sequence; `--realtime` gives the control loop priority over vision if it overruns. The model is the 32-mask-map one in `testudo_training/runs/underwater_seg_trial_imx/best_imx_model/`. To use the 8-mask-map model, set `IMX500_SEG_MODEL_DIR` to `$PWD/testudo_training/runs/underwater_seg_trial_m8_imx/best_imx_model` before the command.
+
 ### 8.2 Simulation results
 
 With the simulator's estimated parameters:

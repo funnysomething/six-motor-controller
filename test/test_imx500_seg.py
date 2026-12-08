@@ -1,5 +1,6 @@
 """IMX500 segmentation decoding and the Pi pipeline, without a camera."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -245,6 +246,25 @@ class FakeCameraTests(unittest.TestCase):
                     self.assertNotIn('frame_t', frames[-1]['hoop'])
                 else:
                     self.assertIn('hoop_send_ms', hoop_keys)
+
+    def test_log_has_controlsd_clock(self):
+        import time
+        before = time.monotonic()
+        _, lines, _ = self.run_fake((0, 0, 4056, 3040), frames=3)
+        for line in lines[1:]:
+            self.assertGreaterEqual(line['t_mono'], round(before, 4) - 1e-4)
+            self.assertLessEqual(line['t_mono'], time.monotonic())
+
+    def test_stops_when_watched_process_ends(self):
+        import subprocess
+        import sys
+        child = subprocess.Popen([sys.executable, '-c', 'pass'])
+        child.wait()
+        code, lines, video = self.run_fake((0, 0, 4056, 3040), frames=50, extra=('--watch-pid', str(child.pid)))
+        self.assertEqual(code, 0)  # a clean stop with the video closed, not the fake camera running out
+        self.assertEqual(len(lines) - 1, 1)
+        self.assertTrue(video)
+        self.assertTrue(imx500_seg.process_alive(os.getpid()))
 
     def test_cropped_view_stops_before_tracking(self):
         with self.assertRaises(RuntimeError):
