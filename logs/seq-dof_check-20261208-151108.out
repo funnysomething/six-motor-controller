@@ -1,0 +1,26 @@
+Motor cap 80% PWM for this run
+Logging every control step to logs/seq-dof_check-20261208-151108.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Recording vision (process 13350): video logs/seq-dof_check-20261208-151108-vision.mp4, log logs/seq-dof_check-20261208-151108-vision.jsonl, output logs/seq-dof_check-20261208-151108-vision.out
+Waiting for the camera and its model, up to 300 s (about 45 s the first time after boot)...
+  still loading the camera, 0 s
+Camera ready: frames with model output are being recorded.
+Sequence raspberry_pi/stabilization/sequences/dof_check.json: about 105 s in all, thrusters off at the end.
+Countdown started: put the vehicle in the water now. The run starts in 10 s.
+Ready in sequence mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+Time limit: the run stops 60 s from now, thrusters off.
+[ 2998.17] START_DELAY: dof_check: 27 steps after 10 s; put the vehicle in the water
+[ 3008.17] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+[ 3018.21] STILL: step 1/27: baseline at the surface, thrusters off
+[ 3021.21] HEAVE: step 2/27: heave: level and push down 0.3 N
+[ 3025.23] STILL: step 3/27: coast after down push
+[ 3029.23] HEAVE: step 4/27: heave: level and push up 0.3 N
+[ 3033.23] STILL: step 5/27: coast after up push
+[ 3037.25] MANUAL: step 6/27: surge: forward
+[ 3040.25] STILL: step 7/27: coast after forward
+[ 3044.27] MANUAL: step 8/27: surge: back
+[ 3047.29] STILL: step 9/27: coast after back
+[ 3051.29] MANUAL: step 10/27: sway: starboard
+[ 3054.29] STILL: step 11/27: coast after starboard
+Time limit of 60 s reached; stopping.
+Vision video: logs/seq-dof_check-20261208-151108-vision.mp4

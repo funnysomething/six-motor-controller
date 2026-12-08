@@ -1,0 +1,9 @@
+Motor cap 80% PWM for this run
+Logging every control step to logs/seq-pulse_calibration-20261207-184643.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Sequence raspberry_pi/stabilization/sequences/pulse_calibration.json: about 111 s in all, thrusters off at the end.
+Ready in sequence mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+[ 1134.78] START_DELAY: pulse_calibration: 49 steps after 10 s; put the vehicle in the water
+[ 1144.78] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+
+Stopped.

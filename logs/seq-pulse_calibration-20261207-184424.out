@@ -1,0 +1,25 @@
+Motor cap 80% PWM for this run
+Logging every control step to logs/seq-pulse_calibration-20261207-184424.jsonl
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/watergate/six-motor-controller/raspberry_pi/stabilization/runtime/controlsd.py", line 580, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/home/watergate/six-motor-controller/raspberry_pi/stabilization/runtime/controlsd.py", line 513, in main
+    pin_factory = mc.make_gpio_factory(args.gpiochip)
+  File "/home/watergate/six-motor-controller/raspberry_pi/motor_control.py", line 338, in make_gpio_factory
+    ensure_motor_gpio_available(lgpio, chip)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "/home/watergate/six-motor-controller/raspberry_pi/motor_control.py", line 270, in ensure_motor_gpio_available
+    raise RuntimeError("Motor GPIOs already claimed; no direction pins were configured.\n"
+                       + claims + "\nRun --diagnose for process/boot-setting clues. "
+                       "Close the owning program or disable its conflicting overlay and reboot.")
+RuntimeError: Motor GPIOs already claimed; no direction pins were configured.
+  Motor1 GPIO6: lg
+  Motor2 GPIO5: lg
+  Motor3 GPIO11: lg
+  Motor4 GPIO26: lg
+  Motor5 GPIO19: lg
+  Motor6 GPIO13: lg
+Run --diagnose for process/boot-setting clues. Close the owning program or disable its conflicting overlay and reboot.

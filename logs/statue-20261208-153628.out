@@ -1,0 +1,58 @@
+Logging every control step to logs/statue-20261208-153628.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Recording vision (process 18051): video logs/statue-20261208-153628-vision.mp4, log logs/statue-20261208-153628-vision.jsonl, output logs/statue-20261208-153628-vision.out
+Waiting for the camera and its model, up to 300 s (about 45 s the first time after boot)...
+Keep the vehicle still out of the water until the camera is ready: measuring the gyro bias.
+  still loading the camera, 0 s
+The vehicle never sat still for 3 s, so the gyro bias will be taken in the water.
+Camera ready: frames with model output are being recorded.
+Ready in statue mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+Time limit: the run stops 240 s from now, thrusters off.
+camera recording | put it in the water | navigation starts in 15 s
+[ 4518.34] START_DELAY: camera recording: put the vehicle in the water now; navigation starts in 15 s
+camera recording | put it in the water | navigation starts in 14 s
+camera recording | put it in the water | navigation starts in 13 s
+camera recording | put it in the water | navigation starts in 12 s
+camera recording | put it in the water | navigation starts in 11 s
+camera recording | put it in the water | navigation starts in 10 s
+camera recording | put it in the water | navigation starts in 9 s
+camera recording | put it in the water | navigation starts in 8 s
+camera recording | put it in the water | navigation starts in 7 s
+camera recording | put it in the water | navigation starts in 6 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+[ 4528.36] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+gyro bias from the water: no still bench reading, so a drift while settling reads as a turn
+[ 4538.36] SCAN: settled; looking ahead, then sweeping; navigating for up to 200 s (still moving after 10 s; bias taken anyway)
+[ 4539.70] APPROACH: statue seen at +21 deg: approaching
+[ 4543.97] LOST: statue out of view: holding heading
+[ 4546.99] SCAN: statue lost: sweeping around where it was, first to port
+[ 4556.09] APPROACH: statue seen at +19 deg: approaching
+[ 4560.69] LOST: statue out of view: holding heading
+[ 4563.69] SCAN: statue lost: sweeping around where it was, first to port
+[ 4576.47] APPROACH: statue seen at +16 deg: approaching
+[ 4580.71] LOST: statue out of view: holding heading
+[ 4583.73] SCAN: statue lost: sweeping around where it was, first to port
+[ 4587.29] APPROACH: statue seen at -21 deg: approaching
+[ 4589.71] LOST: statue out of view: holding heading
+[ 4590.41] APPROACH: statue seen at -20 deg: approaching
+[ 4592.31] LOST: statue out of view: holding heading
+[ 4595.33] SCAN: statue lost: sweeping around where it was, first to port
+[ 4627.52] APPROACH: statue seen at -21 deg: approaching
+[ 4635.99] LOST: statue out of view: holding heading
+[ 4638.99] SCAN: statue lost: sweeping around where it was, first to port
+[ 4710.86] APPROACH: statue seen at +5 deg: approaching
+[ 4712.33] LOST: statue out of view: holding heading
+[ 4715.34] SCAN: statue lost: sweeping around where it was, first to port
+[ 4733.41] APPROACH: statue seen at -25 deg: approaching
+[ 4736.89] LOST: statue out of view: holding heading
+[ 4738.37] DONE: time limit 200 s: statue not touched
+Vision video: logs/statue-20261208-153628-vision.mp4

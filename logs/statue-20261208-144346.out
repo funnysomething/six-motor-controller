@@ -1,0 +1,30 @@
+Logging every control step to logs/statue-20261208-144346.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Recording vision (process 2748): video logs/statue-20261208-144346-vision.mp4, log logs/statue-20261208-144346-vision.jsonl, output logs/statue-20261208-144346-vision.out
+Ready in statue mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+[ 1346.47] WAIT_VISION: waiting for the camera to start recording; keep the vehicle out of the water
+camera recording | put it in the water | navigation starts in 15 s
+[ 1356.51] START_DELAY: camera recording: put the vehicle in the water now; navigation starts in 15 s
+camera recording | put it in the water | navigation starts in 14 s
+camera recording | put it in the water | navigation starts in 13 s
+camera recording | put it in the water | navigation starts in 12 s
+camera recording | put it in the water | navigation starts in 11 s
+camera recording | put it in the water | navigation starts in 10 s
+camera recording | put it in the water | navigation starts in 9 s
+camera recording | put it in the water | navigation starts in 8 s
+camera recording | put it in the water | navigation starts in 7 s
+camera recording | put it in the water | navigation starts in 6 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+[ 1366.51] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+[ 1376.53] SCAN: settled; navigating for up to 10 s (still moving after 10 s; bias taken anyway)
+[ 1376.60] ABORT: control loop overran
+Vision video: logs/statue-20261208-144346-vision.mp4

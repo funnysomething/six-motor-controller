@@ -1,0 +1,31 @@
+Logging every control step to logs/statue-20261208-145936.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Recording vision (process 6525): video logs/statue-20261208-145936-vision.mp4, log logs/statue-20261208-145936-vision.jsonl, output logs/statue-20261208-145936-vision.out
+Ready in statue mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+[ 2296.34] WAIT_VISION: waiting for the camera to start recording; keep the vehicle out of the water
+camera recording | put it in the water | navigation starts in 15 s
+[ 2306.36] START_DELAY: camera recording: put the vehicle in the water now; navigation starts in 15 s
+camera recording | put it in the water | navigation starts in 14 s
+camera recording | put it in the water | navigation starts in 13 s
+camera recording | put it in the water | navigation starts in 12 s
+camera recording | put it in the water | navigation starts in 11 s
+camera recording | put it in the water | navigation starts in 10 s
+camera recording | put it in the water | navigation starts in 9 s
+camera recording | put it in the water | navigation starts in 8 s
+camera recording | put it in the water | navigation starts in 7 s
+camera recording | put it in the water | navigation starts in 6 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+[ 2316.38] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+[ 2321.38] SCAN: settled; navigating for up to 300 s
+[ 2321.58] APPROACH: statue seen at -19 deg: approaching
+[ 2325.66] LOST: statue out of view: holding heading
+[ 2327.66] SCAN: statue lost: scanning toward where it was last seen
+[ 2330.58] APPROACH: statue seen at -22 deg: approaching
+[ 2332.08] LOST: statue out of view: holding heading
+[ 2334.10] SCAN: statue lost: scanning toward where it was last seen
+[ 2374.20] ABORT: control loop overran
+Vision video: logs/statue-20261208-145936-vision.mp4

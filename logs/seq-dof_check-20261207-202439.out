@@ -1,0 +1,35 @@
+Motor cap 80% PWM for this run
+Logging every control step to logs/seq-dof_check-20261207-202439.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Sequence raspberry_pi/stabilization/sequences/dof_check.json: about 105 s in all, thrusters off at the end.
+Ready in sequence mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+[ 7011.22] START_DELAY: dof_check: 27 steps after 10 s; put the vehicle in the water
+[ 7021.22] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+[ 7031.26] STILL: step 1/27: baseline at the surface, thrusters off
+[ 7034.28] HEAVE: step 2/27: heave: level and push down 0.3 N
+[ 7038.28] STILL: step 3/27: coast after down push
+[ 7042.30] HEAVE: step 4/27: heave: level and push up 0.3 N
+[ 7046.32] STILL: step 5/27: coast after up push
+[ 7050.32] MANUAL: step 6/27: surge: forward
+[ 7053.32] STILL: step 7/27: coast after forward
+[ 7057.32] MANUAL: step 8/27: surge: back
+[ 7060.34] STILL: step 9/27: coast after back
+[ 7064.34] MANUAL: step 10/27: sway: starboard
+[ 7067.36] STILL: step 11/27: coast after starboard
+[ 7071.36] MANUAL: step 12/27: sway: port
+[ 7074.38] STILL: step 13/27: coast after port
+[ 7078.38] MANUAL: step 14/27: yaw: yaw right
+[ 7080.40] STILL: step 15/27: coast after yaw right
+[ 7084.40] MANUAL: step 16/27: yaw: yaw left
+[ 7086.40] STILL: step 17/27: coast after yaw left
+[ 7090.42] MANUAL: step 18/27: pitch: pitch up
+[ 7091.42] STILL: step 19/27: coast after pitch up
+[ 7095.44] MANUAL: step 20/27: pitch: pitch down
+[ 7096.44] STILL: step 21/27: coast after pitch down
+[ 7100.44] MANUAL: step 22/27: roll: roll starboard
+[ 7101.46] STILL: step 23/27: coast after roll starboard
+[ 7105.46] MANUAL: step 24/27: roll: roll port
+[ 7106.46] STILL: step 25/27: coast after roll port
+[ 7110.48] HEAVE: step 26/27: level and push up 0.2 N back to the surface
+[ 7116.50] STILL: step 27/27: thrusters off
+[ 7121.50] DONE: sequence complete

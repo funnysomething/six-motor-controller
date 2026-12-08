@@ -1,0 +1,43 @@
+Motor cap 80% PWM for this run
+Logging every control step to logs/seq-pulse_calibration-20261207-184457.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Sequence raspberry_pi/stabilization/sequences/pulse_calibration.json: about 111 s in all, thrusters off at the end.
+Ready in sequence mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+[ 1029.05] START_DELAY: pulse_calibration: 49 steps after 10 s; put the vehicle in the water
+[ 1039.05] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+[ 1044.07] STILL: step 1/49: resting tilt with thrusters off (balance)
+[ 1054.09] MANUAL: step 2/49: manual {'T3': 30} for 0.6 s
+[ 1054.71] STILL: step 3/49: settle
+[ 1057.71] MANUAL: step 4/49: manual {'T3': -30} for 0.6 s
+[ 1058.33] STILL: step 5/49: settle
+[ 1061.33] MANUAL: step 6/49: manual {'T3': 60} for 0.6 s
+[ 1061.93] STILL: step 7/49: settle
+[ 1064.93] MANUAL: step 8/49: manual {'T3': -60} for 0.6 s
+[ 1065.55] STILL: step 9/49: settle
+[ 1068.57] MANUAL: step 10/49: manual {'T4': 30} for 0.6 s
+[ 1069.17] STILL: step 11/49: settle
+[ 1072.19] MANUAL: step 12/49: manual {'T4': -30} for 0.6 s
+[ 1072.81] STILL: step 13/49: settle
+[ 1075.81] MANUAL: step 14/49: manual {'T4': 60} for 0.6 s
+[ 1076.41] STILL: step 15/49: settle
+[ 1079.41] MANUAL: step 16/49: manual {'T4': -60} for 0.6 s
+[ 1080.03] STILL: step 17/49: settle
+[ 1083.03] MANUAL: step 18/49: manual {'T5': 30} for 0.6 s
+[ 1083.65] STILL: step 19/49: settle
+[ 1086.65] MANUAL: step 20/49: manual {'T5': -30} for 0.6 s
+[ 1087.27] STILL: step 21/49: settle
+[ 1090.29] MANUAL: step 22/49: manual {'T5': 60} for 0.6 s
+[ 1090.89] STILL: step 23/49: settle
+[ 1093.91] MANUAL: step 24/49: manual {'T5': -60} for 0.6 s
+[ 1094.51] STILL: step 25/49: settle
+[ 1097.53] MANUAL: step 26/49: manual {'T1': 30} for 0.6 s
+[ 1098.13] STILL: step 27/49: settle
+[ 1101.13] MANUAL: step 28/49: manual {'T1': -30} for 0.6 s
+[ 1101.75] STILL: step 29/49: settle
+[ 1104.75] MANUAL: step 30/49: manual {'T1': 60} for 0.6 s
+[ 1105.35] STILL: step 31/49: settle
+[ 1108.37] MANUAL: step 32/49: manual {'T1': -60} for 0.6 s
+[ 1108.97] STILL: step 33/49: settle
+[ 1111.99] MANUAL: step 34/49: manual {'T2': 30} for 0.6 s
+
+Stopped.

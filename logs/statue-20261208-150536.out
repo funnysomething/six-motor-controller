@@ -1,0 +1,27 @@
+Logging every control step to logs/statue-20261208-150536.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Recording vision (process 11798): video logs/statue-20261208-150536-vision.mp4, log logs/statue-20261208-150536-vision.jsonl, output logs/statue-20261208-150536-vision.out
+Waiting for the camera and its model, up to 300 s (about 45 s the first time after boot)...
+  still loading the camera, 0 s
+Camera ready: frames with model output are being recorded.
+Ready in statue mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+camera recording | put it in the water | navigation starts in 15 s
+[ 2666.32] START_DELAY: camera recording: put the vehicle in the water now; navigation starts in 15 s
+camera recording | put it in the water | navigation starts in 14 s
+camera recording | put it in the water | navigation starts in 13 s
+camera recording | put it in the water | navigation starts in 12 s
+camera recording | put it in the water | navigation starts in 11 s
+camera recording | put it in the water | navigation starts in 10 s
+camera recording | put it in the water | navigation starts in 9 s
+camera recording | put it in the water | navigation starts in 8 s
+camera recording | put it in the water | navigation starts in 7 s
+camera recording | put it in the water | navigation starts in 6 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+[ 2676.34] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+[ 2681.36] SCAN: settled; navigating for up to 300 s
+[ 2684.36] ABORT: turning at +36 deg/s for 2 s: thrusters off
+Vision video: logs/statue-20261208-150536-vision.mp4

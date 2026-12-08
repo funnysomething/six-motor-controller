@@ -1,0 +1,23 @@
+Motor cap 80% PWM for this run
+Logging every control step to logs/seq-find_down-20261207-201009.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Sequence raspberry_pi/stabilization/sequences/find_down.json: about 78 s in all, thrusters off at the end.
+Ready in sequence mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+[ 6141.18] START_DELAY: find_down: 15 steps after 10 s; put the vehicle in the water
+[ 6151.18] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+[ 6181.26] STILL: step 1/15: sonar baseline at the surface, thrusters off
+[ 6191.26] HEAVE: step 2/15: level and push down 0.3 N, cycle 1
+[ 6195.28] STILL: step 3/15: coast after down push 1
+[ 6198.28] HEAVE: step 4/15: level and push up 0.3 N, cycle 1
+[ 6202.30] STILL: step 5/15: coast after up push 1
+[ 6205.32] HEAVE: step 6/15: level and push down 0.3 N, cycle 2
+[ 6209.32] STILL: step 7/15: coast after down push 2
+[ 6212.32] HEAVE: step 8/15: level and push up 0.3 N, cycle 2
+[ 6216.34] STILL: step 9/15: coast after up push 2
+[ 6219.34] HEAVE: step 10/15: level and push down 0.3 N, cycle 3
+[ 6223.36] STILL: step 11/15: coast after down push 3
+[ 6226.36] HEAVE: step 12/15: level and push up 0.3 N, cycle 3
+[ 6230.38] STILL: step 13/15: coast after up push 3
+[ 6233.40] HEAVE: step 14/15: level and push up 0.2 N back to the surface
+[ 6239.42] STILL: step 15/15: sonar after, thrusters off
+[ 6244.42] DONE: sequence complete

@@ -1,0 +1,13 @@
+Sonar map for this run: front, left, down = ESP32 sensors [1, 2, 3]
+Logging every control step to logs/edges-20261207-195041.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Ready in edges mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+[ 4972.79] START_DELAY: tank edges: down, forward, left after 10 s; put the vehicle in the water pointing at the front wall
+[ 4982.79] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+[ 4987.79] ACQUIRE: leg 0: acquire: holding level and heading until each sonar has a fix
+[ 5002.81] DOWN: leg 1: down: to 0.25 m from the floor, 0.01 m away, at 0.03 m/s
+[ 5032.99] FORWARD: leg 2: forward: to 0.30 m from the front wall, 0.00 m away, at 0.03 m/s
+[ 5062.99] LEFT: leg 3: left: to 0.30 m from the left wall, 0.11 m away, at 0.03 m/s
+[ 5096.75] CORNER: leg 4: corner: holding the corner for 10 s
+[ 5106.77] SURFACE: leg 5: surface: no depth fix: thrusters off, the vehicle is left where it is
+[ 5106.79] DONE: run complete; acquire: first readings front no fix (expected 2.13), left 0.02 m (expected 0.91), down 0.36 m (expected 0.91); down: not reached in time, 0.34 m from the floor; forward: not reached: no front sonar fix; left: not reached: no left sonar fix; corner: held; front no fix, left no fix, down no fix; surface: skipped, no depth fix

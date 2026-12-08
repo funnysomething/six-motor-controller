@@ -1,0 +1,8 @@
+Logging every control step to logs/statue-20261208-143955.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Recording vision (process 1869): video logs/statue-20261208-143955-vision.mp4, log logs/statue-20261208-143955-vision.jsonl, output logs/statue-20261208-143955-vision.out
+Ready in statue mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+[ 1115.13] WAIT_VISION: waiting for the camera to start recording; keep the vehicle out of the water
+
+Stopped.
+Vision video: logs/statue-20261208-143955-vision.mp4

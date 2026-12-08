@@ -1,0 +1,8 @@
+Down sonar: ESP32 sensor 3 (front, left, down = [1, 2, 3])
+Logging every control step to logs/height-20261207-192809.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Ready in height mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+[ 3620.68] START_DELAY
+[ 3630.68] SURFACE_CAL
+[ 3635.68] HOLD: height hold on the down sonar and IMU, T3, T4, T5: going to the height where it starts, PID kp 2.5 ki 0.3 kd 2.0, buoyancy +0.00 N
+[ 3665.70] DONE: hold complete
