@@ -2,8 +2,8 @@
 
 Starts raspberry_pi/run_imx500_seg.sh as its own low-priority process: the IMX500 runs the segmentation
 network, the Pi runs the statue rules and hoop tracker, and the runner writes an annotated video and one JSON
-line per frame next to the controlsd log. Vision never sends motor commands, and nothing here can stop or
-slow the motor run: if the camera or the model is missing, the run goes on without video.
+line per frame next to the controlsd log. Vision never sends motor commands. controlsd waits for
+wait_ready() before it arms, so a run never starts without the camera; --no-vision runs without it.
 """
 
 import os
@@ -11,6 +11,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[3]
 LAUNCHER = ROOT / "raspberry_pi" / "run_imx500_seg.sh"
@@ -59,6 +60,31 @@ class VisionRecorder:
         print(f"Recording vision (process {self.process.pid}): video {self.paths['video']}, "
               f"log {self.paths['log']}, output {self.paths['out']}", flush=True)
         return self
+
+    def ready(self):
+        """True once the log has a frame with the IMX500 network's output: camera and model both working."""
+        try:
+            with open(self.paths["log"], "rb") as log:
+                return b'"network_output": true' in log.read(1 << 20)
+        except OSError:
+            return False
+
+    def wait_ready(self, timeout, poll=0.25, clock=time.monotonic, sleep=time.sleep, progress=None):
+        """Wait for ready(). Returns (True, "") or (False, why): the runner ended, or `timeout` seconds passed."""
+        started = next_note = clock()
+        while True:
+            if self.ready():
+                return True, ""
+            if not self.running():
+                code = None if self.process is None else self.process.returncode
+                return False, f"the vision runner ended (code {code}); see {self.paths['out']}"
+            now = clock()
+            if now - started >= timeout:
+                return False, f"no camera frame with model output after {timeout:.0f} s; see {self.paths['out']}"
+            if progress is not None and now >= next_note:
+                progress(now - started)
+                next_note = now + 10
+            sleep(poll)
 
     def running(self):
         return self.process is not None and self.process.poll() is None

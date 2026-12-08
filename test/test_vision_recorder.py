@@ -20,8 +20,9 @@ from raspberry_pi.stabilization.runtime.vision_recorder import VisionRecorder, p
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Stands in for run_imx500_seg.sh: writes its arguments, then the video and log when stopped with SIGINT.
-FAKE_LAUNCHER = f"""#!{sys.executable}
+# Stands in for run_imx500_seg.sh: writes its arguments and, like the real runner once the camera and the
+# network work, a frame line with network output; then the video when stopped with SIGINT.
+LAUNCHER_TEMPLATE = """#!{python}
 import json, signal, sys, time
 args = sys.argv[1:]
 value = lambda name: args[args.index(name) + 1]
@@ -29,11 +30,24 @@ with open(value('--log') + '.args', 'w') as handle:
     json.dump(args, handle)
 def finish(*_):
     open(value('--video'), 'w').write('video')
-    open(value('--log'), 'w').write('{{}}\\n')
     sys.exit(0)
 signal.signal(signal.SIGINT, finish)
+time.sleep({load_s})
+{frames}
 time.sleep(60)
 """
+FRAME = """with open(value('--log'), 'a') as log:
+    log.write(json.dumps(dict(field_of_view=dict(status='full'))) + chr(10))
+    log.write(json.dumps(dict(t_mono=time.monotonic(), network_output=False)) + chr(10))
+    log.write(json.dumps(dict(t_mono=time.monotonic(), network_output=True)) + chr(10))"""
+
+
+def launcher_text(load_s=0.0, frames=True, exit_code=None):
+    body = FRAME if frames else ("sys.exit(%d)" % exit_code if exit_code is not None else "")
+    return LAUNCHER_TEMPLATE.format(python=sys.executable, load_s=load_s, frames=body)
+
+
+FAKE_LAUNCHER = launcher_text()
 
 
 def write_launcher(directory, text=FAKE_LAUNCHER):
@@ -138,6 +152,7 @@ class Fakes:
     def __init__(self, recorder_launcher, fail_on_bus=False):
         self.launcher, self.fail_on_bus = recorder_launcher, fail_on_bus
         self.vision_running_during_run = self.until = None
+        self.bus_opened = False
 
     def modules(self):
         fake = self
@@ -147,6 +162,7 @@ class Fakes:
                 pass
 
             def __enter__(self):
+                fake.bus_opened = True
                 if fake.fail_on_bus:
                     raise OSError("no I2C bus")
                 return self
@@ -246,14 +262,15 @@ class Fakes:
 
 
 class ControlsdRecordsVisionTest(unittest.TestCase):
-    def run_main(self, extra=(), fail_on_bus=False):
+    def run_main(self, extra=(), fail_on_bus=False, launcher=FAKE_LAUNCHER):
         directory = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(directory, ignore_errors=True))
         params = os.path.join(directory, "imu.json")
         P.save(P.make_params(), params)
         log = os.path.join(directory, "logs", "seq.jsonl")
         os.makedirs(os.path.dirname(log))
-        fakes = Fakes(write_launcher(directory), fail_on_bus=fail_on_bus)
+        fakes = Fakes(write_launcher(directory, launcher) if launcher else Path(directory) / "missing",
+                      fail_on_bus=fail_on_bus)
         argv = ["--params", params, "--mode", "sequence",
                 "--sequence", str(ROOT / "raspberry_pi/stabilization/sequences/dof_check.json"),
                 "--dry-run", "--allow-unverified", "--log", log, *extra]
@@ -270,6 +287,40 @@ class ControlsdRecordsVisionTest(unittest.TestCase):
         self.assertEqual(vision.paths["video"], log[:-len(".jsonl")] + "-vision.mp4")
         self.assertTrue(os.path.exists(vision.paths["video"]))
         self.assertIn("Recording vision", output)
+
+    def test_waits_for_the_camera_before_the_countdown(self):
+        started = time.monotonic()
+        code, vision, fakes, _, output = self.run_main(launcher=launcher_text(load_s=1.0),
+                                                       extra=("--max-seconds", "0.2"))
+        self.assertEqual(code, 0, output)
+        self.assertGreater(fakes.until - started, 1.0)  # the time limit starts after the camera is ready
+        order = [output.index(text) for text in ("Waiting for the camera", "Camera ready",
+                                                 "Countdown started: put the vehicle in the water now", "Ready in")]
+        self.assertEqual(order, sorted(order))
+
+    def test_camera_never_ready_never_starts_the_motors(self):
+        started = time.monotonic()
+        code, vision, fakes, _, output = self.run_main(launcher=launcher_text(frames=False),
+                                                       extra=("--camera-timeout", "1"))
+        self.assertEqual(code, 1)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertIn("camera not ready: no camera frame with model output after 1 s", output)
+        self.assertIn("motors were not started", output)
+        self.assertFalse(fakes.bus_opened)
+        self.assertFalse(vision.running())
+
+    def test_camera_failure_never_starts_the_motors(self):
+        code, vision, fakes, _, output = self.run_main(launcher=launcher_text(frames=False, exit_code=1))
+        self.assertEqual(code, 1)
+        self.assertIn("the vision runner ended (code 1)", output)
+        self.assertFalse(fakes.bus_opened)
+
+    def test_missing_camera_software_never_starts_the_motors(self):
+        code, vision, fakes, _, output = self.run_main(launcher=None)
+        self.assertEqual(code, 1)
+        self.assertIsNone(vision)
+        self.assertIn("the camera did not start, so the motors were not started", output)
+        self.assertFalse(fakes.bus_opened)
 
     def test_error_in_the_run_still_stops_the_camera(self):
         code, vision, _, _, output = self.run_main(fail_on_bus=True)
@@ -302,6 +353,51 @@ class ControlsdRecordsVisionTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         args = json.loads(Path(vision.paths["log"] + ".args").read_text())
         self.assertNotIn("--hoop", args)
+
+
+
+
+
+class FollowDetachedStartTest(unittest.TestCase):
+    """The --detach command stays in the terminal until the camera is ready and the countdown has started."""
+
+    class Process:
+        def __init__(self, code=None):
+            self.code = code
+
+        def poll(self):
+            return self.code
+
+    def follow(self, lines, code=None, timeout=5.0):
+        with tempfile.TemporaryDirectory() as directory:
+            out = os.path.join(directory, "run.out")
+            Path(out).write_text("old run\n" + "".join(line + "\n" for line in lines))
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                result = controlsd.follow(out, self.Process(code), poll_s=0, start=len("old run\n"),
+                                          ready=controlsd.READY, timeout=timeout)
+            return result, printed.getvalue()
+
+    def test_returns_once_ready_and_shows_the_countdown(self):
+        result, printed = self.follow(["Waiting for the camera and its model, up to 300 s",
+                                       "Camera ready: frames with model output are being recorded.",
+                                       "Countdown started: put the vehicle in the water now. The run starts in 10 s.",
+                                       "Ready in sequence mode.", "later line"])
+        self.assertIsNone(result)
+        self.assertIn("Countdown started: put the vehicle in the water now", printed)
+        self.assertIn(">>> CAMERA RECORDING: put the vehicle in the water now", printed)
+        self.assertNotIn("old run", printed)
+        self.assertNotIn("later line", printed)
+
+    def test_reports_a_run_that_ended_before_it_started(self):
+        result, printed = self.follow(["controlsd error: camera not ready"], code=1)
+        self.assertEqual(result, 1)
+        self.assertIn("camera not ready", printed)
+
+    def test_timeout_only_stops_watching(self):
+        result, printed = self.follow(["Waiting for the camera"], timeout=-1)
+        self.assertIsNone(result)
+        self.assertIn("the run goes on", printed)
 
 
 if __name__ == "__main__":

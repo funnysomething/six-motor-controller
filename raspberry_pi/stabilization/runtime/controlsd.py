@@ -383,27 +383,32 @@ def detach(argv, args):
     if args.log and "--log" not in argv:
         command += ["--log", args.log]
     with open(out, "a") as handle:
+        start = handle.tell()
         process = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                    start_new_session=True)
-    print(f"Started controlsd in the background, process {process.pid}.")
-    print(f"Output: {out}")
+    print(f"Started controlsd in the background, process {process.pid}. Output: {out}")
     if args.log:
         print(f"Log: {args.log}")
-    print(f"Stop it early with: kill -INT {process.pid}")
-    if args.mode == "statue":
-        follow(out, process)
+    ready = CAMERA_ON if args.mode == "statue" else READY
+    print("Waiting for the camera to start recording (about 45 s after boot). Keep the vehicle out of the water.")
+    code = follow(out, process, start=start, ready=ready, timeout=args.camera_timeout + 60)
+    if code is not None:
+        print(f"Nothing ran: controlsd stopped before the run started. See {out}")
+        return code or 1
+    print(f"It keeps running if ssh or Wi-Fi drops. Stop it early with: kill -INT {process.pid}")
     return 0
 
 
-CAMERA_ON = "] START_DELAY"
-FOLLOW_UNTIL = (CAMERA_ON, "] DONE", "] ABORT")
+CAMERA_ON = "] START_DELAY"  # statue mode: the mission saw the camera's first frame and began its countdown
+READY = "Ready in "  # other modes: printed after the camera is ready and the run is armed
 
 
-def follow(out, process, poll_s=0.2, write=print):
+def follow(out, process, poll_s=0.2, write=print, start=0, ready=CAMERA_ON, timeout=None, clock=time.monotonic):
     """Show the detached run's output here until the camera is recording, so the operator knows when to
-    put the vehicle in the water. Losing ssh or Ctrl-C only stops the showing."""
-    write("Waiting for the camera to start recording (about 45 s after boot). Keep the vehicle out of the water.")
-    position, partial = 0, ""
+    put the vehicle in the water. Returns None then, or the exit code if the run ended first. Losing ssh,
+    Ctrl-C or the timeout only stops the showing; the run goes on."""
+    position, partial = start, ""
+    deadline = None if timeout is None else clock() + timeout
     try:
         while True:
             try:
@@ -417,20 +422,22 @@ def follow(out, process, poll_s=0.2, write=print):
             partial = lines.pop()
             for line in lines:
                 write(line)
-                if CAMERA_ON in line:
+                if ready in line:
                     write(">>> CAMERA RECORDING: put the vehicle in the water now. The run continues on its own. <<<")
-                    return
-                if any(mark in line for mark in FOLLOW_UNTIL):
-                    return
-            if process.poll() is not None:
+                    return None
+            code = process.poll()
+            if code is not None:
                 if partial:
                     write(partial)
-                write(f"controlsd ended with code {process.returncode}.")
-                return
+                write(f"controlsd ended with code {code}.")
+                return code
+            if deadline is not None and clock() > deadline:
+                write("Stopped showing the output; the run goes on in the background.")
+                return None
             time.sleep(poll_s)
     except KeyboardInterrupt:
         write("\nStopped showing the output; the run goes on.")
-
+        return None
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -473,8 +480,8 @@ def main(argv=None):
                         help="most thrusters running at once for this run (default control.max_active_thrusters, 3)")
     parser.add_argument("--max-seconds", type=float,
                         help="time limit for the whole run in any mode, sequences included, counted from when "
-                             "controlsd is ready (start delay and still period included); the thrusters stop "
-                             "and the video closes when it is reached")
+                             "the camera is ready and the countdown starts (countdown and still period "
+                             "included); the thrusters stop and the video closes when it is reached")
     parser.add_argument("--hold-seconds", type=float,
                         help="run length (default 60; statue mode: 300, the navigation time after the camera starts, "
                              "the start delay and the still period)")
@@ -535,6 +542,9 @@ def main(argv=None):
     parser.add_argument("--no-vision", action="store_true",
                         help="do not record the AI camera; by default every run saves <log>-vision.mp4 and "
                              "<log>-vision.jsonl from the segmentation model on the IMX500")
+    parser.add_argument("--camera-timeout", type=float, default=300.0,
+                        help="seconds to wait for the camera and its model before giving up without starting "
+                             "the motors (default 300)")
     parser.add_argument("--vision-no-hoop", action="store_true",
                         help="record statues only, without the hoop tracker (less Pi CPU)")
     args = parser.parse_args(argv)
@@ -694,8 +704,19 @@ def main(argv=None):
     # time), which overlaps the start delay. It is its own low-priority process and never drives a motor.
     vision = start_vision(args)
     try:
-        if args.mode == "statue" and vision is None:
-            raise RuntimeError("statue mode needs the camera, and it did not start")
+        if vision is None and not args.no_vision:
+            raise RuntimeError("the camera did not start, so the motors were not started "
+                               "(--no-vision runs without it)")
+        if vision is not None:
+            # The thrusters are not set up until the camera and its model deliver frames, so a run never
+            # starts blind and the video covers it from the countdown on.
+            print(f"Waiting for the camera and its model, up to {args.camera_timeout:.0f} s "
+                  "(about 45 s the first time after boot)...", flush=True)
+            ok, why = vision.wait_ready(args.camera_timeout, progress=lambda waited: print(
+                f"  still loading the camera, {waited:.0f} s", flush=True))
+            if not ok:
+                raise RuntimeError(f"camera not ready: {why}. The motors were not started")
+            print("Camera ready: frames with model output are being recorded.", flush=True)
         with SMBus(args.bus) as bus:
             link = Esp32Link(bus, i2c_msg, mc.I2C_ADDRESS, pwm_map)
             # Claim DIR only after the ESP32 acknowledges zero PWM, as motor_control.py does.
@@ -720,9 +741,14 @@ def main(argv=None):
                 if args.mode == "sequence":
                     print(f"Sequence {args.sequence}: about {total_seconds(args.sequence_data):.0f} s in all, "
                           "thrusters off at the end.", flush=True)
+                if args.mode != "statue":  # statue mode prints its own countdown
+                    delay = getattr(mission, "start_delay_s", args.start_delay)
+                    print(f"Countdown started: put the vehicle in the water now. The run starts in {delay:.0f} s.",
+                          flush=True)
             server = CommandServer(runtime.status, port=args.port, token=args.token).start()
             print(f"Ready in {args.mode} mode{' (dry run)' if args.dry_run else ''}. "
-                  f"Status v{link.version} firmware. Commands on TCP port {server.port}: status, arm, abort, stop.")
+                  f"Status v{link.version} firmware. Commands on TCP port {server.port}: status, arm, abort, stop.",
+                  flush=True)
             until = None
             if args.max_seconds is not None:
                 until = time.monotonic() + args.max_seconds

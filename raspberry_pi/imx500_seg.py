@@ -287,7 +287,7 @@ def run(args):
     try:
         if args.hoop and not args.hoop_inline:
             worker = HoopWorker((args.width, args.height), args.focal)
-        with args.log.open('w') as log:
+        with args.log.open('w', buffering=1) as log:  # line by line: controlsd waits for the first frame
             while begin is None or time.monotonic() - begin < args.seconds:
                 waited = time.perf_counter()
                 request = camera.capture_request()

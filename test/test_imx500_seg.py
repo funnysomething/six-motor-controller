@@ -280,6 +280,11 @@ class FakeCameraTests(unittest.TestCase):
         self.assertEqual(got[-1]['frame'], [1280, 960])
         self.assertEqual(got[-1]['tracks'][0]['box'], [750., 300., 950., 500.])
 
+    def test_frame_line_is_what_controlsd_waits_for(self):
+        _, lines, _ = self.run_fake((0, 0, 4056, 3040), frames=3)
+        import json
+        self.assertIn(b'"network_output": true', json.dumps(lines[2]).encode())
+
     def test_cropped_view_stops_before_tracking(self):
         with self.assertRaises(RuntimeError):
             self.run_fake((1014, 760, 2028, 1520))
