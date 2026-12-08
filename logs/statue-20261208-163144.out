@@ -1,0 +1,44 @@
+Logging every control step to logs/statue-20261208-163144.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Recording vision (process 64768): video logs/statue-20261208-163144-vision.mp4, log logs/statue-20261208-163144-vision.jsonl, output logs/statue-20261208-163144-vision.out
+Waiting for the camera and its model, up to 300 s (about 45 s the first time after boot)...
+Keep the vehicle still out of the water until the camera is ready: measuring the gyro bias.
+  still loading the camera, 0 s
+The vehicle never sat still for 3 s, so the gyro bias will be taken in the water.
+Camera ready: frames with model output are being recorded.
+Ready in statue mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+Time limit: the run stops 240 s from now, thrusters off.
+camera recording | put it in the water | navigation starts in 15 s
+[ 7834.04] START_DELAY: camera recording: put the vehicle in the water now; navigation starts in 15 s
+camera recording | put it in the water | navigation starts in 14 s
+camera recording | put it in the water | navigation starts in 13 s
+camera recording | put it in the water | navigation starts in 12 s
+camera recording | put it in the water | navigation starts in 11 s
+camera recording | put it in the water | navigation starts in 10 s
+camera recording | put it in the water | navigation starts in 9 s
+camera recording | put it in the water | navigation starts in 8 s
+camera recording | put it in the water | navigation starts in 7 s
+camera recording | put it in the water | navigation starts in 6 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+[ 7844.06] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+gyro bias from the water: no still bench reading, so a drift while settling reads as a turn
+[ 7854.10] SCAN: settled; looking ahead, then sweeping; navigating for up to 200 s
+[ 7859.90] APPROACH: statue seen at +22 deg: approaching
+[ 7861.38] LOST: statue out of view: holding heading
+[ 7862.32] APPROACH: statue seen at +16 deg: approaching
+[ 7865.46] LOST: statue out of view: holding heading
+[ 7868.46] SCAN: statue lost: sweeping around where it was, first to starboard
+[ 7937.24] APPROACH: statue seen at +12 deg: approaching
+[ 7941.82] TOUCH: statue fills 86% of the frame: touching
+[ 7949.82] BACK_OFF: touched: coasting 3 s, then backing off
+[ 7956.84] DONE: touched the statue and backed off
+Vision video: logs/statue-20261208-163144-vision.mp4

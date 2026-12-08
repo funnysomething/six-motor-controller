@@ -1,0 +1,66 @@
+Logging every control step to logs/statue-20261208-163512.jsonl
+Using header GPIO chip /dev/gpiochip0 (BCM numbering).
+Recording vision (process 74161): video logs/statue-20261208-163512-vision.mp4, log logs/statue-20261208-163512-vision.jsonl, output logs/statue-20261208-163512-vision.out
+Waiting for the camera and its model, up to 300 s (about 45 s the first time after boot)...
+Keep the vehicle still out of the water until the camera is ready: measuring the gyro bias.
+  still loading the camera, 0 s
+Gyro bias measured on the bench.
+Camera ready: frames with model output are being recorded.
+Ready in statue mode. Status v2 firmware. Commands on TCP port 5005: status, arm, abort, stop.
+Time limit: the run stops 240 s from now, thrusters off.
+camera recording | put it in the water | navigation starts in 15 s
+[ 8042.10] START_DELAY: camera recording: put the vehicle in the water now; navigation starts in 15 s
+camera recording | put it in the water | navigation starts in 14 s
+camera recording | put it in the water | navigation starts in 13 s
+camera recording | put it in the water | navigation starts in 12 s
+camera recording | put it in the water | navigation starts in 11 s
+camera recording | put it in the water | navigation starts in 10 s
+camera recording | put it in the water | navigation starts in 9 s
+camera recording | put it in the water | navigation starts in 8 s
+camera recording | put it in the water | navigation starts in 7 s
+camera recording | put it in the water | navigation starts in 6 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+[ 8052.12] SURFACE_CAL: settling: thrusters off, measuring gyro bias
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+camera recording | in the water, keep it still | navigation starts in 5 s
+camera recording | in the water, keep it still | navigation starts in 4 s
+camera recording | in the water, keep it still | navigation starts in 3 s
+camera recording | in the water, keep it still | navigation starts in 2 s
+camera recording | in the water, keep it still | navigation starts in 1 s
+gyro bias from the bench; in the water it turned -0.3 deg/s while settling
+[ 8062.15] SCAN: settled; looking ahead, then sweeping; navigating for up to 200 s (still moving after 10 s; bias taken anyway)
+[ 8062.34] APPROACH: statue seen at +19 deg: approaching
+[ 8092.85] LOST: statue out of view: holding heading
+[ 8095.37] APPROACH: statue seen at +3 deg: approaching
+[ 8101.30] LOST: statue out of view: holding heading
+[ 8103.37] APPROACH: statue seen at -2 deg: approaching
+[ 8109.93] LOST: statue out of view: holding heading
+[ 8110.85] APPROACH: statue seen at +4 deg: approaching
+[ 8113.42] LOST: statue out of view: holding heading
+[ 8116.13] APPROACH: statue seen at +5 deg: approaching
+[ 8119.58] LOST: statue out of view: holding heading
+[ 8122.59] SCAN: statue lost: sweeping around where it was, first to port
+[ 8183.68] APPROACH: statue seen at +15 deg: approaching
+[ 8186.76] LOST: statue out of view: holding heading
+[ 8189.76] SCAN: statue lost: sweeping around where it was, first to starboard
+[ 8198.92] APPROACH: statue seen at +3 deg: approaching
+[ 8200.43] LOST: statue out of view: holding heading
+[ 8203.44] SCAN: statue lost: sweeping around where it was, first to starboard
+WARNING: turning push had the wrong sign (turn rate moved -9 deg/s against it): yaw sign now +1. Check the T1 and T2 wiring; --yaw-sign +1 sets it from the start.
+WARNING: turning push had the wrong sign (turn rate moved -23 deg/s against it): yaw sign now -1. Check the T1 and T2 wiring; --yaw-sign -1 sets it from the start.
+[ 8212.68] APPROACH: statue seen at +14 deg: approaching
+[ 8216.00] LOST: statue out of view: holding heading
+[ 8218.20] APPROACH: statue seen at +15 deg: approaching
+[ 8226.03] LOST: statue out of view: holding heading
+[ 8229.04] SCAN: statue lost: sweeping around where it was, first to starboard
+[ 8230.06] APPROACH: statue seen at -0 deg: approaching
+[ 8233.42] LOST: statue out of view: holding heading
+[ 8236.44] SCAN: statue lost: sweeping around where it was, first to starboard
+[ 8252.14] APPROACH: statue seen at +12 deg: approaching
+[ 8258.11] LOST: statue out of view: holding heading
+[ 8261.13] SCAN: statue lost: sweeping around where it was, first to starboard
+[ 8262.17] DONE: time limit 200 s: statue not touched
+Vision video: logs/statue-20261208-163512-vision.mp4
