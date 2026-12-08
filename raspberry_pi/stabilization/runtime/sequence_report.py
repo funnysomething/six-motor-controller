@@ -120,13 +120,14 @@ def trim_advice(roll, pitch):
 
 # Tilt --------------------------------------------------------------------------
 
-def kick_windows(step):
-    return [(float(k["at"]), float(k["at"]) + float(k.get("seconds", 0.5)), k.get("pct", {}))
+def kick_windows(step, lead_s=0.6):
+    """(start, end, setpoints) per kick; the window includes the all-zero lead."""
+    return [(float(k["at"]), float(k["at"]) + lead_s + float(k.get("seconds", 0.5)), k.get("N") or k.get("pct", {}))
             for k in step.get("kicks", [])]
 
 
 def kick_axis(pct):
-    """Roll (0) or pitch (1): the axis a kick's percents tip it about."""
+    """Roll (0) or pitch (1): the axis a kick's percents or newtons tip it about."""
     front = pct.get("T3", 0) + pct.get("T4", 0) - 2 * pct.get("T5", 0)
     side = pct.get("T3", 0) - pct.get("T4", 0)
     return 0 if abs(side) > abs(front) else 1
@@ -160,11 +161,11 @@ def kick_recovery(rel, rpy, start, end, axis, step_end):
     return dict(axis="roll" if axis == 0 else "pitch", peak=peak, back_s=back, overshoot=overshoot)
 
 
-def tilt_report(rows, step, max_percent):
+def tilt_report(rows, step, max_percent, lead_s=0.6):
     t, rpy, gyro, sent = arrays(rows)
     rel = t - t[0]
     step_end = float(step["seconds"])
-    windows = kick_windows(step)
+    windows = kick_windows(step, lead_s)
     held = rel >= SETTLE_S
     for start, end, _ in windows:
         held &= ~((rel >= start) & (rel < end + KICK_RECOVERY_S))
@@ -213,11 +214,13 @@ def pulse_report(rows, step):
         return None
     rel = t - t[0]
     slopes = [float(np.polyfit(rel, gyro[:, axis], 1)[0]) for axis in range(3)]
+    if "N" in step:
+        return dict(pct=f"{step['N']} N", accel=slopes, per_pct=None)
     pct = step.get("pct", {})
     if len(pct) != 1:
-        return dict(pct=pct, accel=slopes, per_pct=None)
+        return dict(pct=f"{pct} %", accel=slopes, per_pct=None)
     (thruster, percent), = pct.items()
-    return dict(pct=pct, thruster=thruster, percent=float(percent), accel=slopes,
+    return dict(pct=f"{pct} %", thruster=thruster, percent=float(percent), accel=slopes,
                 per_pct=[s / float(percent) for s in slopes] if percent else None)
 
 
@@ -431,7 +434,7 @@ def report(rows, sequence, out=sys.stdout):
             say(f"{index + 1:>4}  still   roll {r['roll']:+.1f}  pitch {r['pitch']:+.1f} deg "
                 f"(spread {r['roll_sd']:.1f}, {r['pitch_sd']:.1f}), yaw drift {r['yaw_drift']:+.2f} deg/s")
         elif kind == "tilt":
-            r = tilt_report(step_rows, step, max_percent)
+            r = tilt_report(step_rows, step, max_percent, float(sequence.get("kick_lead_s", 0.6)))
             tilts.append(r)
             say(f"{index + 1:>4}  tilt    bandwidth {r['bandwidth']:g}: tilt RMS {fmt(r['tilt_rms'])} "
                 f"max {fmt(r['tilt_max'])} deg, rate RMS {fmt(r['rate_rms'])} deg/s, T3-T5 mean "

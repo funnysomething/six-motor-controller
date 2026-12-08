@@ -3,7 +3,8 @@
   "start_delay_s": 10,
   "still_s": 5,
   "max_percent": 80,
-  "about": "Logs the three sonars: 60 s with thrusters off, then pushes forward, back, starboard, port, up and down for 2 s at 30% each with 5 s to coast, so the report can tell which ESP32 sensor faces which way, then a 30 s tilt hold with kicks and 20 s off. About 2 minutes 40 s after the 10 s countdown. Lower the 30% if the tank is small.",
+  "kick_lead_s": 0.6,
+  "about": "Logs the three sonars: 60 s with thrusters off, then pushes forward, back, starboard, port, up and down for 2 s each with 5 s to coast, so the report can tell which ESP32 sensor faces which way, then a 30 s tilt hold with kicks and 20 s off. Pushes are in newtons and come in equal and opposite pairs, so a neutrally buoyant vehicle ends near where it started: 0.2 N forward and back, 0.12 N to each side, 0.15 N up and down. Lower them if the tank is small. About 2 minutes 40 s after the 10 s countdown.",
   "steps": [
     {
       "type": "still",
@@ -13,12 +14,12 @@
     {
       "type": "manual",
       "seconds": 2,
-      "pct": {
-        "T1": 30,
-        "T2": 30
-      },
       "id": "forward",
-      "label": "push forward to find the sonar facing it"
+      "label": "push forward to find the sonar facing it",
+      "N": {
+        "T1": 0.1,
+        "T2": 0.1
+      }
     },
     {
       "type": "still",
@@ -28,12 +29,12 @@
     {
       "type": "manual",
       "seconds": 2,
-      "pct": {
-        "T1": -30,
-        "T2": -30
-      },
       "id": "back",
-      "label": "push back to find the sonar facing it"
+      "label": "push back to find the sonar facing it",
+      "N": {
+        "T1": -0.1,
+        "T2": -0.1
+      }
     },
     {
       "type": "still",
@@ -43,11 +44,11 @@
     {
       "type": "manual",
       "seconds": 2,
-      "pct": {
-        "T6": 30
-      },
       "id": "starboard",
-      "label": "push starboard to find the sonar facing it"
+      "label": "push starboard to find the sonar facing it",
+      "N": {
+        "T6": 0.12
+      }
     },
     {
       "type": "still",
@@ -57,11 +58,11 @@
     {
       "type": "manual",
       "seconds": 2,
-      "pct": {
-        "T6": -30
-      },
       "id": "port",
-      "label": "push port to find the sonar facing it"
+      "label": "push port to find the sonar facing it",
+      "N": {
+        "T6": -0.12
+      }
     },
     {
       "type": "still",
@@ -71,13 +72,13 @@
     {
       "type": "manual",
       "seconds": 2,
-      "pct": {
-        "T3": 30,
-        "T4": 30,
-        "T5": 30
-      },
       "id": "up",
-      "label": "push up to find the sonar facing it"
+      "label": "push up to find the sonar facing it",
+      "N": {
+        "T3": 0.05,
+        "T4": 0.05,
+        "T5": 0.05
+      }
     },
     {
       "type": "still",
@@ -87,13 +88,13 @@
     {
       "type": "manual",
       "seconds": 2,
-      "pct": {
-        "T3": -30,
-        "T4": -30,
-        "T5": -30
-      },
       "id": "down",
-      "label": "push down to find the sonar facing it"
+      "label": "push down to find the sonar facing it",
+      "N": {
+        "T3": -0.05,
+        "T4": -0.05,
+        "T5": -0.05
+      }
     },
     {
       "type": "still",
@@ -109,18 +110,18 @@
         {
           "at": 10,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": 40,
-            "T5": -40
+          "N": {
+            "T3": 0.15,
+            "T4": 0.15,
+            "T5": -0.3
           }
         },
         {
           "at": 20,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": -40
+          "N": {
+            "T3": 0.2,
+            "T4": -0.2
           }
         }
       ],

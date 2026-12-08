@@ -3,7 +3,8 @@
   "start_delay_s": 10,
   "still_s": 5,
   "max_percent": 80,
-  "about": "Rests 15 s with thrusters off to log the balance, then holds level on T3, T4 and T5 at five attitude gains, 20 s each, kicking it nose up at 7 s and rolled at 14 s to log the recovery. About 2 minutes 15 s after the 10 s countdown.",
+  "kick_lead_s": 0.6,
+  "about": "Rests 15 s with thrusters off to log the balance, then holds level on T3, T4 and T5 at five attitude gains, 20 s each, kicking it nose up at 7 s and rolled at 14 s to log the recovery. The kicks are set in newtons with no net lift, so a neutrally buoyant vehicle does not climb. About 2 minutes 15 s after the 10 s countdown.",
   "steps": [
     {
       "type": "still",
@@ -19,18 +20,18 @@
         {
           "at": 7,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": 40,
-            "T5": -40
+          "N": {
+            "T3": 0.15,
+            "T4": 0.15,
+            "T5": -0.3
           }
         },
         {
           "at": 14,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": -40
+          "N": {
+            "T3": 0.2,
+            "T4": -0.2
           }
         }
       ]
@@ -49,18 +50,18 @@
         {
           "at": 7,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": 40,
-            "T5": -40
+          "N": {
+            "T3": 0.15,
+            "T4": 0.15,
+            "T5": -0.3
           }
         },
         {
           "at": 14,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": -40
+          "N": {
+            "T3": 0.2,
+            "T4": -0.2
           }
         }
       ]
@@ -79,18 +80,18 @@
         {
           "at": 7,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": 40,
-            "T5": -40
+          "N": {
+            "T3": 0.15,
+            "T4": 0.15,
+            "T5": -0.3
           }
         },
         {
           "at": 14,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": -40
+          "N": {
+            "T3": 0.2,
+            "T4": -0.2
           }
         }
       ]
@@ -109,18 +110,18 @@
         {
           "at": 7,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": 40,
-            "T5": -40
+          "N": {
+            "T3": 0.15,
+            "T4": 0.15,
+            "T5": -0.3
           }
         },
         {
           "at": 14,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": -40
+          "N": {
+            "T3": 0.2,
+            "T4": -0.2
           }
         }
       ]
@@ -139,18 +140,18 @@
         {
           "at": 7,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": 40,
-            "T5": -40
+          "N": {
+            "T3": 0.15,
+            "T4": 0.15,
+            "T5": -0.3
           }
         },
         {
           "at": 14,
           "seconds": 0.5,
-          "pct": {
-            "T3": 40,
-            "T4": -40
+          "N": {
+            "T3": 0.2,
+            "T4": -0.2
           }
         }
       ]

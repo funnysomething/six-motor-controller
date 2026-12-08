@@ -28,14 +28,23 @@ Step types:
           heading free) or "all" (also holds the heading it starts with).
           bandwidth sets the attitude gain (rad/s); tilt_clip_deg caps the
           tilt error the gain acts on; integral false turns the integral off;
-          integral_Nm caps it. Each kick overrides the thrusters with set
-          percents for its seconds, starting `at` seconds into the step, to
-          tip the vehicle so the log shows how it recovers.
+          integral_Nm caps it. Each kick overrides the thrusters for its
+          seconds, starting `at` seconds into the step, to tip the vehicle so
+          the log shows how it recovers. A kick first holds every thruster at
+          zero for kick_lead_s (default motor.reversal_s + 0.1): the output
+          layer holds a reversing thruster at zero for motor.reversal_s, and
+          a kick against the hold reverses most of them, so without the lead
+          a 0.5 s kick sends little or nothing.
   manual  each thruster in pct at that percent, no control loop.
 
-Percents (manual steps and kicks) use each thruster's positive force: T3, T4
-and T5 lift the vehicle (water blown down), T1 and T2 push forward, T6
-pushes to starboard. At most control.max_active_thrusters run at once.
+Manual steps and kicks take "pct" (percent PWM) or "N" (newtons), not both.
+Both use each thruster's positive force: T3, T4 and T5 lift the vehicle
+(water blown down), T1 and T2 push forward, T6 pushes to starboard. "N" goes
+through each thruster's thrust curve, with its polarity, thrust factor and
+weaker reverse, so {"T3": 0.15, "T4": 0.15, "T5": -0.3} pitches the vehicle
+with no net lift. On a neutrally buoyant vehicle a net push keeps it moving,
+so kicks and paired pushes should cancel in newtons. At most
+control.max_active_thrusters run at once.
 
 Only a stale IMU or a failed ESP32 link stops a sequence early; tilt never
 does. Every stop turns all thrusters off.
@@ -73,11 +82,15 @@ def validate_sequence(data):
             raise ValueError(f"step {number}: type must be one of {', '.join(STEP_TYPES)}")
         if not 0 < float(step.get("seconds", 0)) <= 600:
             raise ValueError(f"step {number}: seconds must be over 0 and at most 600")
-        percents = [step.get("pct", {})] + [kick.get("pct", {}) for kick in step.get("kicks", [])]
-        for table in percents:
-            for key, value in table.items():
+        for item in [step] + list(step.get("kicks", [])):
+            if "pct" in item and "N" in item:
+                raise ValueError(f"step {number}: give pct or N, not both")
+            for key, value in item.get("pct", {}).items():
                 if key not in THRUSTER_KEYS or not -100 <= float(value) <= 100:
                     raise ValueError(f"step {number}: pct keys are T1-T6 and values -100 to 100")
+            for key, value in item.get("N", {}).items():
+                if key not in THRUSTER_KEYS or not -2 <= float(value) <= 2:
+                    raise ValueError(f"step {number}: N keys are T1-T6 and values -2 to 2 newtons")
         if step.get("thrusters", "vertical") not in ("vertical", "all"):
             raise ValueError(f"step {number}: thrusters is vertical or all")
     if not 0 <= float(data.get("start_delay_s", 10)) <= 600:
@@ -109,6 +122,14 @@ def setpoints_from(table):
     return values
 
 
+def commanded_percents(stab, item):
+    """Signed motor percents for a manual step or kick: its "pct", or its "N" through the thrust maps."""
+    if "N" in item:
+        forces = setpoints_from(item["N"])
+        return stab._limit_active([thrust_map.to_percent(force) for force, thrust_map in zip(forces, stab.maps)])
+    return motor_percents(stab, setpoints_from(item.get("pct")))
+
+
 class Sequence:
     """Mission for controlsd: arms itself, then runs the steps of a sequence file."""
 
@@ -121,6 +142,7 @@ class Sequence:
         self.base_params = copy.deepcopy(stabilizer.params)
         self.start_delay_s = float(data.get("start_delay_s", 10))
         self.still_s = float(data.get("still_s", 5))
+        self.kick_lead_s = float(data.get("kick_lead_s", stabilizer.params["motor"]["reversal_s"] + 0.1))
         self.imu_timeout_s = imu_timeout_s
         self.mode = DISARMED
         self.mode_since = 0.0
@@ -229,14 +251,17 @@ class Sequence:
                 text += f", clip {step['tilt_clip_deg']} deg"
             return text + f", {len(step.get('kicks', []))} kicks, {step['seconds']} s"
         if kind == "manual":
-            return f"manual {step.get('pct', {})} for {step['seconds']} s"
+            what = f"{step['N']} N" if "N" in step else f"{step.get('pct', {})} %"
+            return f"manual {what} for {step['seconds']} s"
         return f"still {step['seconds']} s"
 
     def _active_kick(self, step, elapsed):
+        """(kick, True while in its all-zero lead) or (None, False)."""
         for kick in step.get("kicks", []):
-            if float(kick["at"]) <= elapsed < float(kick["at"]) + float(kick.get("seconds", 0.5)):
-                return kick
-        return None
+            start = float(kick["at"])
+            if start <= elapsed < start + self.kick_lead_s + float(kick.get("seconds", 0.5)):
+                return kick, elapsed < start + self.kick_lead_s
+        return None, False
 
     def _run_step(self, now):
         step = self.steps[self.step_index]
@@ -248,14 +273,14 @@ class Sequence:
         if kind == "manual":
             self.controlling = False
             stab.idle(now)
-            return motor_percents(stab, setpoints_from(step.get("pct")))
-        kick = self._active_kick(step, now - self.step_since)
+            return commanded_percents(stab, step)
+        kick, in_lead = self._active_kick(step, now - self.step_since)
         if kick is not None:
             # Keep the estimators running, but do not let the integral wind
             # up against the push the kick makes on purpose.
             self.controlling = False
             stab.idle(now)
-            return motor_percents(stab, setpoints_from(kick.get("pct")))
+            return [0.0] * 6 if in_lead else commanded_percents(stab, kick)
         self.controlling = True
         percents, self.last_info = stab.step(now)
         return percents

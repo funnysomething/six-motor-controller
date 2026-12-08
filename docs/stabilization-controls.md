@@ -582,11 +582,17 @@ Two sequence files are in `raspberry_pi/stabilization/sequences/`:
 
 | File | Length after the countdown | What it does |
 |---|---|---|
-| `tilt_tuning.json` | about 2 min 15 s | 15 s with the thrusters off, to log the trim. Then tilt hold on T3-T5 at bandwidths 1.5, 2.0, 2.5, 3.0 and 4.0 rad/s, 20 s each, 80% cap, 19 deg clip. Each hold has a 0.5 s nose-up kick at 7 s and a 0.5 s roll kick at 14 s, to log the recovery. |
+| `tilt_tuning.json` | about 2 min 15 s | 15 s with the thrusters off, to log the trim. Then tilt hold on T3-T5 at bandwidths 1.5, 2.0, 2.5, 3.0 and 4.0 rad/s, 20 s each, 80% cap, 19 deg clip. Each hold has a nose-up kick at 7 s and a roll kick at 14 s, to log the recovery. Each kick is 0.6 s with every thruster at zero, then 0.5 s of push: 0.15 N up on T3 and T4 with 0.3 N down on T5 for pitch, and 0.2 N up on T3 with 0.2 N down on T4 for roll. Neither gives net lift. |
 | `pulse_calibration.json` | about 1 min 40 s | Each thruster alone for 0.6 s at +30, -30, +60 and -60%, with 3 s to settle between, to log how hard each one turns the vehicle. |
-| `sonar_check.json` | about 2 min 40 s | 60 s with the thrusters off, then 2 s pushes at 30% forward, back, starboard, port, up and down with 5 s to coast after each, then a 30 s tilt hold with kicks and 20 s off. Logs how the three sonars behave and which one faces which way. Lower the 30% in a small tank. |
+| `sonar_check.json` | about 2 min 40 s | 60 s with the thrusters off, then 2 s pushes forward, back, starboard, port, up and down with 5 s to coast after each, then a 30 s tilt hold with kicks and 20 s off. The pushes come in equal and opposite pairs: 0.2 N forward and back, 0.12 N to each side, 0.15 N up and down. Logs how the three sonars behave and which one faces which way. Lower the pushes in a small tank. |
 
-Step types are `still` (thrusters off), `tilt` (level hold with `bandwidth`, `tilt_clip_deg`, `integral`, `integral_Nm`, `thrusters` and `kicks`) and `manual` (set percents). `raspberry_pi/stabilization/sequence.py` lists every field. Percents use each thruster's positive force: T3-T5 lift the vehicle, T1 and T2 push forward, T6 pushes to starboard. At most 3 thrusters run at once.
+Step types are `still` (thrusters off), `tilt` (level hold with `bandwidth`, `tilt_clip_deg`, `integral`, `integral_Nm`, `thrusters` and `kicks`) and `manual` (set thrusters). `raspberry_pi/stabilization/sequence.py` lists every field. Manual steps and kicks take `pct` (percent PWM) or `N` (newtons). Both use each thruster's positive force: T3-T5 lift the vehicle, T1 and T2 push forward, T6 pushes to starboard. `N` goes through each thruster's thrust curve, polarity, thrust factor and weaker reverse, so opposite forces cancel. At most 3 thrusters run at once.
+
+The vehicle is neutrally buoyant since 2026-12-07, so any net up or down push keeps it moving. The kicks and paired pushes are set in newtons for that reason. The old percent kicks gave about 0.1 N of net lift each, because reverse thrust is weaker. The pulse test stays in percents, since it measures the effect per percent; each + pulse is followed by its - pulse, and the pairs leave about 0.25 N s of net downward impulse over the run.
+
+A kick against the hold reverses most of T3-T5, and the output layer holds a reversing thruster at zero for `motor.reversal_s`, 0.5 s. Before 2026-12-07 the kicks had no lead, so a 0.5 s pitch kick against a nose-down hold sent nothing at all. Each kick now holds every thruster at zero for `kick_lead_s`, 0.6 s, first.
+
+Neutral buoyancy also means T3-T5 carry no steady load, so small roll and pitch corrections swing them through zero, and each crossing costs the 0.5 s pause (see 3.2). If `tilt_tuning` shows shaking at every gain, that is the likely cause.
 
 After the run, read the log:
 
