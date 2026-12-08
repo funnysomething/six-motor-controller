@@ -51,7 +51,7 @@ the vehicle overshoot.
 
 from bisect import bisect_left
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import time
 
@@ -97,10 +97,9 @@ class ApproachPlan:
     # A rate error past min_torque_error_dps gets at least this much torque.
     min_yaw_torque_Nm: float = 0.008
     min_torque_error_dps: float = 0.75
-    # Scan: look ahead, then sweep left and right. 10 deg/s moves ~1.9 deg per frame at 5.2 FPS across
-    # a 53 deg view (~28 frames to cross), fast enough to cover +-180 deg well inside run_s.
-    look_ahead_s: float = 2.0
-    scan_rate_dps: float = 10.0
+    # Scan: look ahead, then sweep left and right at about one degree per camera frame.
+    look_ahead_s: float = 4.0
+    scan_rate_dps: float = 5.0
     sweep_deg: tuple = (45.0, 120.0, 180.0)  # with 53 deg of view: +-71, +-146 deg, then all round
     max_sinks: int = 2
     sink_N: float = 0.35
@@ -303,7 +302,16 @@ class StatueApproach:
         self.surge = self.heave = 0.0
         self.touched = False
         p = self.plan
-        self.yaw_pulse = Pulser(2 * p.min_push_N * p.yaw_arm_m, p.pulse_s)
+        # The sweep uses gentler yaw gains and waits longer for each turn to stop.
+        self.scan_yaw = replace(
+            p, max_rate_dps=5.0, yaw_kp_Nm_per_rad_s=0.15, yaw_integral_Nm=0.006,
+            max_yaw_torque_Nm=0.012, brake_torque_Nm=0.02, overshoot_coast_dps=0.0,
+            stopped_dps=1.5, stopped_hold_s=0.5, stop_max_s=4.0, min_yaw_torque_Nm=0.005,
+            pulse_s=0.15, sign_impulse_Nms=0.015, sign_dps=6.0,
+        )
+        yaw_pulse_Nm = 2 * p.min_push_N * p.yaw_arm_m
+        self.yaw_pulse = Pulser(yaw_pulse_Nm, p.pulse_s)
+        self.scan_yaw_pulse = Pulser(yaw_pulse_Nm, self.scan_yaw.pulse_s)
         self.surge_pulse = Pulser(2 * p.min_push_N, p.pulse_s)  # T1 and T2
         self.heave_pulse = Pulser(3 * p.min_push_N, p.pulse_s)  # T3-T5
         self.yaw_sent = self.surge_sent = self.heave_sent = 0.0
@@ -516,6 +524,7 @@ class StatueApproach:
         self.leg = 0
         self.look_s = look_s
         self.heaving_since = None
+        self.scan_yaw_pulse.reset()
         self.scan_stage, self.scan_stage_since = "look", now
         self._enter(SCAN, now, reason)
 
@@ -543,6 +552,10 @@ class StatueApproach:
 
     # Turn rate ---------------------------------------------------------------------------
 
+    @property
+    def _yaw_plan(self):
+        return self.scan_yaw if self.mode == SCAN else self.plan
+
     def _measure_rate(self, now):
         stab = self.stab
         self.raw_rate = float(stab.gyro[2] - stab.attitude.bias[2])  # body Z: positive turns to starboard
@@ -553,17 +566,18 @@ class StatueApproach:
 
     def _stopped(self, now):
         """True once the turn rate has stayed under stopped_dps for stopped_hold_s."""
-        if abs(self.rate) >= math.radians(self.plan.stopped_dps):
+        plan = self._yaw_plan
+        if abs(self.rate) >= math.radians(plan.stopped_dps):
             self.stopped_since = None
             return False
         if self.stopped_since is None:
             self.stopped_since = now
-        return now - self.stopped_since >= self.plan.stopped_hold_s
+        return now - self.stopped_since >= plan.stopped_hold_s
 
     def _yaw_torque(self, now, rate_ref):
         """Torque about body Z for this turn rate. A turn the other way is stopped first: the vehicle
         coasts for seconds after a push, so reversing at once would overshoot."""
-        plan = self.plan
+        plan = self._yaw_plan
         dt = 0.02 if self.last_control is None else max(0.0, min(0.1, now - self.last_control))
         self.last_control = now
         limit = math.radians(plan.max_rate_dps)
@@ -619,18 +633,19 @@ class StatueApproach:
         torque = self._yaw_torque(now, rate_ref)
         self.surge, self.heave = surge, 0.0
         self.surge_sent = self.surge_pulse(now, surge)
+        yaw_pulse = self.scan_yaw_pulse if self.mode == SCAN else self.yaw_pulse
         # When surge already keeps both T1 and T2 spinning above min_push_N, pass differential yaw
         # torque straight through instead of chopping it into pulses.
         min_N = self.plan.min_push_N
         if min_N > 0 and abs(self.surge_sent) >= 2 * min_N:
             headroom_Nm = (abs(self.surge_sent) / 2 - min_N) * 2 * self.plan.yaw_arm_m
             if abs(torque) <= headroom_Nm:
-                self.yaw_pulse.reset()
+                yaw_pulse.reset()
                 wanted = torque
             else:
-                wanted = self.yaw_pulse(now, torque)
+                wanted = yaw_pulse(now, torque)
         else:
-            wanted = self.yaw_pulse(now, torque)
+            wanted = yaw_pulse(now, torque)
         self.yaw_sent = self.yaw_sign * wanted
         if surge or self.surge_sent or self.mode not in (SCAN, APPROACH, LOST):
             self.sign_history.clear()  # a forward push on T1 and T2 can turn it too: judge turns alone
@@ -642,7 +657,7 @@ class StatueApproach:
 
     def _check_yaw_sign(self, now, wanted):
         """Flip yaw_sign when the turning pushes sent turn the vehicle the other way."""
-        plan = self.plan
+        plan = self._yaw_plan
         history = self.sign_history
         history.append((now, wanted, self.rate))
         while history and now - history[0][0] > plan.sign_window_s:
@@ -756,7 +771,7 @@ class StatueApproach:
             else:
                 return self._horizontal(now, side * math.radians(plan.scan_rate_dps), 0.0)
         # stop: let the turn die down before turning back
-        if not (self._stopped(now) or now - self.scan_stage_since >= plan.stop_max_s):
+        if not (self._stopped(now) or now - self.scan_stage_since >= self.scan_yaw.stop_max_s):
             return self._horizontal(now, 0.0, 0.0)
         self.leg += 1
         if self.leg >= 2 * len(plan.sweep_deg):
