@@ -29,7 +29,7 @@ from ..calibration.imu import ImuCorrection
 from ..control import Stabilizer
 from ..estimation import SONAR_DOWN
 from ..supervisor import (ABORT, DISARMED, DONE, BenchTest, Health, HeightHold, ImuHeightHold, RunPlan,
-                          ManualRun, Supervisor, TiltHold)
+                          ManualRun, SonarImuHeightHold, Supervisor, TiltHold)
 from . import tilt_view
 from .command_server import CommandServer
 
@@ -208,6 +208,13 @@ class Runtime:
         if self.live_print_every is not None and mission.mode == "HOLD" and now >= self.next_live_print:
             self.next_live_print = now + self.live_print_every
             print(tilt_view.line(snapshot, snapshot["pi_motor"]), flush=True)
+        if isinstance(mission, SonarImuHeightHold):
+            snapshot.update(
+                height_stage=mission.stage,
+                sonar_height_m=None if mission.sonar_height_m is None else round(mission.sonar_height_m, 3),
+                sonar_accepted=mission.accepted,
+                height_velocity_m_s=None if mission.velocity_m_s is None else round(mission.velocity_m_s, 3),
+                accel_bias_m_s2=round(mission.bias_m_s2, 4), height_counts=dict(mission.counts))
         if isinstance(mission, HeightHold):
             snapshot.update(
                 height_m=None if mission.height_m is None else round(mission.height_m, 3),
@@ -246,7 +253,7 @@ class Runtime:
         next_imu = next_control = self.clock()
         while not self.stop_requested and (until is None or self.clock() < until):
             if self.exit_on_done and (self.mission.mode == DONE
-                                      or (self.mission.mode == ABORT and isinstance(self.mission, Sequence))):
+                                      or (self.mission.mode == ABORT and getattr(self.mission, "exit_on_done", False))):
                 break
             now = self.clock()
             if now >= next_imu:
@@ -311,7 +318,8 @@ def build_mission(params, args):
     stab = Stabilizer(params)
     if gentle:
         stab.integral_limit_Nm = np.array(GENTLE_INTEGRAL_LIMIT_NM)
-    plan = RunPlan(hold_height_m=args.hold_height, hold_seconds=args.hold_seconds,
+    plan = RunPlan(hold_height_m=0.40 if args.hold_height is None else args.hold_height,
+                   hold_seconds=args.hold_seconds,
                    start_delay_s=args.start_delay, use_sonar=not args.no_sonar,
                    push_down_N=args.push_down - args.push_up)
     if args.no_sonar or args.mode in ("height", "tilt"):
@@ -332,9 +340,11 @@ def build_mission(params, args):
     if args.mode == "tilt":
         return TiltHold(stab, plan)
     if args.mode == "height":
-        hold = ImuHeightHold if args.no_sonar else HeightHold
-        return hold(stab, plan, max_push_up_N=MAX_PUSH_UP_N, max_push_down_N=MAX_PUSH_DOWN_N,
-                          kp=args.height_kp, ki=args.height_ki, kd=args.height_kd, buoyancy_N=args.buoyancy)
+        gains = dict(max_push_up_N=MAX_PUSH_UP_N, max_push_down_N=MAX_PUSH_DOWN_N,
+                     kp=args.height_kp, ki=args.height_ki, kd=args.height_kd, buoyancy_N=args.buoyancy)
+        if args.no_sonar:
+            return ImuHeightHold(stab, plan, **gains)
+        return SonarImuHeightHold(stab, plan, hold_start=args.hold_height is None, **gains)
     if args.mode == "dive":
         plan.hold_seconds = math.inf
         return CalibrationDive(stab, plan)
@@ -369,7 +379,12 @@ def main(argv=None):
                              "without the calibration dive; tilt: in water, no sonar, holds roll and pitch "
                              "on T3, T4 and T5 only; manual: each thruster at a set percent for --hold-seconds per arm, "
                              "set with 'set N P' and 'seconds S' on the command port", default="hold")
-    parser.add_argument("--hold-height", type=float, default=0.40, help="metres above the floor")
+    parser.add_argument("--hold-height", type=float,
+                        help="metres above the floor (height mode: default the height where the hold starts; "
+                             "hold and dive: default 0.40)")
+    parser.add_argument("--down-sensor", type=int, choices=(1, 2, 3),
+                        help="ESP32 sensor number (1-3) of the sonar that faces down, for this run, "
+                             "in place of sonar.esp32_sensor in the parameters")
     parser.add_argument("--hold-seconds", type=float, default=60.0)
     parser.add_argument("--start-delay", type=float, default=2.0,
                         help="seconds after arm before the still period (default 2)")
@@ -399,7 +414,8 @@ def main(argv=None):
                         help=f"height mode PID: newtons per m/s of vertical speed (default {HeightHold.KD_N_PER_M_S})")
     parser.add_argument("--buoyancy", type=float,
                         help="height mode: net buoyancy in newtons to start from, negative if it sinks "
-                             "(default hydro.net_buoyancy_N); the PID integral then learns the real value")
+                             "(default 0, neutral, with the sonar; hydro.net_buoyancy_N with --no-sonar); "
+                             "the PID integral then learns the real value")
     parser.add_argument("--attitude-bandwidth", type=float,
                         help="attitude loop speed in rad/s; the tilt gain grows with its square "
                              f"(default {TILT_ATTITUDE_BANDWIDTH} in tilt mode, {GENTLE_ATTITUDE_BANDWIDTH} with --no-sonar "
@@ -456,15 +472,21 @@ def main(argv=None):
         args.auto_arm = True
         if args.max_percent is None and "max_percent" in args.sequence_data:
             args.max_percent = float(args.sequence_data["max_percent"])
-    if args.log is None and args.mode in ("tilt", "sequence"):
+    if args.log is None and args.mode in ("tilt", "sequence", "height"):
         # These runs always keep their log, for reading after the vehicle is back.
         os.makedirs("logs", exist_ok=True)
-        name = args.mode if args.mode == "tilt" else "seq-" + args.sequence_data.get("name", "run")
+        name = "seq-" + args.sequence_data.get("name", "run") if args.mode == "sequence" else args.mode
         args.log = time.strftime(f"logs/{name}-%Y%m%d-%H%M%S.jsonl")
     if args.detach:
         return detach(argv if argv is not None else sys.argv[1:], args)
 
     params = P.load(args.params)
+    if args.down_sensor is not None:
+        # Swap so the down role reads this ESP32 sensor; front and left keep the others.
+        order = params["sonar"]["esp32_sensor"]
+        i = order.index(args.down_sensor)
+        order[i], order[2] = order[2], order[i]
+        print(f"Down sonar: ESP32 sensor {args.down_sensor} (front, left, down = {order})")
     max_percent = args.max_percent
     if max_percent is None and args.mode == "tilt":
         max_percent = TILT_MAX_PERCENT

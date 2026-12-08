@@ -505,28 +505,46 @@ It needs only the IMU calibration and the motor map. After the surface calibrati
 
 Arm it, let go, and leave it still for the 2 s start delay and the 5 s still period. If it moves during the still period, the still period starts again. After that it holds the attitude it rests at, which need not be level. Tilting or turning it by hand drives the thrusters against the movement, and putting it back stops them. The push grows with the tilt, up to about 10 degrees, and with how fast it moves. It does not grow while a tilt is held, because bench mode has no integral. Tilts under 2 degrees give no push. It never aborts on tilt or stall; `stop` or `abort` ends it.
 
-**Height hold, in water, without the calibration dive.** To hold a height above the floor before the dive has measured buoyancy and drag, hold the vehicle level at the surface and run:
+**Height hold on the down sonar and IMU.** For a balanced, neutrally buoyant vehicle, with no link in the water:
 
-    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode height --hold-height 0.40 --buoyancy -0.6 --hold-seconds 60 --log height.jsonl
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode height --down-sensor 3 \
+        --hold-seconds 120 --start-delay 10 --auto-arm --detach
 
-It needs only the IMU calibration and the motor map. Keep the vehicle still through the 2 s start delay and the 5 s still period, and let go when it prints HOLD. `--start-delay` and `--still-seconds` change those times. Only the vertical thrusters T3, T4 and T5 run. They hold roll and pitch, and a PID loop on the down sonar sets their combined vertical push. They cannot turn the vehicle, so heading drifts.
+It needs only the IMU calibration and the motor map. `--auto-arm` starts it without a command. `--detach` keeps it running after the link drops. It then waits `--start-delay` seconds to go in the water, takes 5 s still for the gyro bias, and holds for `--hold-seconds`. Then it stops with all thrusters off and exits. It always logs to `logs/height-<time>.jsonl`.
 
-The height is the down sonar range times the cosine of roll and pitch, measured from the sonar face. The height target starts where the vehicle is at the first down reading and moves to `--hold-height` at 10 cm/s. The PID loop:
+`--down-sensor` gives the ESP32 sensor number, 1-3, of the sonar that faces down, for this run only. Take it from the `sonar_check` report. Without it, `sonar.esp32_sensor` in the parameters decides, and its default makes sensor 3 the down sonar.
+
+Without `--hold-height` it holds the height of its first down reading. With it, the target moves from there to that many metres above the floor at 10 cm/s.
+
+Only the vertical thrusters T3, T4 and T5 run. They hold roll and pitch, and a PID loop sets their combined vertical push. They cannot turn the vehicle, so heading drifts.
+
+The height estimate runs on the accelerometer every control step, at 50 Hz. Each down sonar reading, tilt-corrected (range times the cosine of roll and pitch), pulls it back. Height, vertical speed and the accelerometer's vertical bias are each corrected by a fixed share of the difference. The difference is taken against the estimate when the reading was measured, so the reading's age does not matter. The PID's D term uses the estimated speed, not differences between sonar readings.
+
+A reading more than 15 cm from the estimate is dropped. The limit grows by 10 cm for each second since the last accepted reading, up to 1 m. If three dropped readings in a row agree within 15 cm, the floor itself has moved, and the estimate restarts at the new height.
+
+With no accepted reading, it carries on in stages:
+- under 2 s: the estimate runs on the IMU, and nothing else changes;
+- 2 to 10 s: the speed estimate leaks back to zero over 3 s, so the hold resists rising and sinking but drifts slowly;
+- over 10 s: no height control, only level and the learned buoyancy push.
+
+When readings return after 10 s, the estimate and the target restart at the sonar height. The sonar never aborts the hold. The IMU, ESP32, overrun and leak checks do.
+
+The PID loop:
 
 - P: `--height-kp`, default 2.5 N per metre of height error.
-- I: `--height-ki`, default 0.3 N per metre-second. The integral is the push that cancels buoyancy. It starts at `--buoyancy`, in newtons, negative for a vehicle that sinks; the default is `hydro.net_buoyancy_N`. It then learns the real value. It stops growing while the push is at a limit.
-- D: `--height-kd`, default 2.0 N per m/s of vertical speed. It acts on the measured speed, smoothed over the sonar readings, so a jump in the target gives no kick.
+- I: `--height-ki`, default 0.3 N per metre-second. The integral is the push that cancels buoyancy. It starts at `--buoyancy`, default 0 N for the neutral vehicle, and stays within 0.3 N, or within the `--buoyancy` value if that is larger. It stops growing while the push is at a limit.
+- D: `--height-kd`, default 2.0 N per m/s of estimated vertical speed.
 
-The push is limited to 1.4 N up and 1 N down, and holding level keeps priority over it. `status` reports `height_m`, `height_target_m`, `vertical_push_N` (upward), `buoyancy_estimate_N`, and `pid_N` with the P, I and D parts.
+The push is limited to 1.4 N up and 1 N down, and holding level keeps priority over it. The log has:
+- `height_m`, `height_target_m` and `height_velocity_m_s`;
+- `height_stage`: waiting, sonar, imu only or level only;
+- `sonar_height_m` and `sonar_accepted` for each reading;
+- `accel_bias_m_s2`, `vertical_push_N` (upward), `buoyancy_estimate_N` and `pid_N`;
+- `height_counts`, with readings accepted, rejected and restarts.
 
-It aborts and turns every thruster off on any of these:
+Checked on the Mac against a scripted IMU and sonar, with no physics. The script included a 20 cm rise, a 5 cm bob, a 0.02 g bias, one bad reading, a 4 s and a 13 s dropout, and a 30 cm floor drop. The estimate stayed within 0.4 cm (median) while the sonar worked and within 14 cm through the 4 s gap. The bad reading was dropped. The floor drop restarted the estimate. The push was always toward the target. How well the thrusters hold height is untested until the tank.
 
-- no down sonar reading within 5 s of starting the hold;
-- no down sonar reading for 2 s after that;
-- the down sonar under 10 cm;
-- the IMU, ESP32, overrun or leak checks.
-
-Tilt never aborts it, not past 30 degrees and not on the stall check. The front and left sonars are not used. Check the sonar map first (step 3): if `sonar.esp32_sensor` names the wrong sensor for down, the loop holds the wrong distance.
+Before 2026-12-07, `--mode height` used the down sonar alone: speed from differences between readings, buoyancy starting at `hydro.net_buoyancy_N`, and an abort after 2 s with no reading. That class, `HeightHold`, is still in `supervisor.py` but no option starts it.
 
 **Height hold without sonar.** Add `--no-sonar` to the height hold to run it on the IMU alone:
 
