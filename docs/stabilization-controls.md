@@ -693,6 +693,8 @@ Next to the run's log, for example `logs/seq-dof_check-<time>.jsonl`, it writes 
 
 `--vision-no-hoop` records statues only and leaves out the hoop tracker, which uses the most Pi CPU. Check `overruns` in the run log the first time vision runs alongside a sequence; `--realtime` gives the control loop priority over vision if it overruns. The model is the 32-mask-map one in `testudo_training/runs/underwater_seg_trial_imx/best_imx_model/`. To use the 8-mask-map model, set `IMX500_SEG_MODEL_DIR` to `$PWD/testudo_training/runs/underwater_seg_trial_m8_imx/best_imx_model` before the command.
 
+**Time limit for any run.** `--max-seconds N` stops the run N seconds after `controlsd` is ready, in any mode. The count includes the start delay and the still period. The thrusters turn off and the video closes, the same as at a normal end. A sequence that finishes first ends as usual. For example, `--max-seconds 60` cuts `dof_check`, about 105 s, after its first minute. `--hold-seconds` stays the hold length in the hold, height, tilt, bench, manual and statue modes; sequences ignore it.
+
 **Find and touch the statue with the camera.** `--mode statue` uses the live camera to find the Testudo statue, steer to it and touch it, with no link in the water:
 
     python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode statue --hold-seconds 120 --detach

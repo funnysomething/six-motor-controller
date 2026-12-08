@@ -471,6 +471,10 @@ def main(argv=None):
                         help=f"edges: legs in order, any of {', '.join(LEGS)} (default {','.join(LEGS)})")
     parser.add_argument("--max-active", type=int, choices=range(1, 7), metavar="1-6",
                         help="most thrusters running at once for this run (default control.max_active_thrusters, 3)")
+    parser.add_argument("--max-seconds", type=float,
+                        help="time limit for the whole run in any mode, sequences included, counted from when "
+                             "controlsd is ready (start delay and still period included); the thrusters stop "
+                             "and the video closes when it is reached")
     parser.add_argument("--hold-seconds", type=float,
                         help="run length (default 60; statue mode: 300, the navigation time after the camera starts, "
                              "the start delay and the still period)")
@@ -546,6 +550,8 @@ def main(argv=None):
     if (args.push_down or args.push_up) and (not args.no_sonar or args.mode == "height"):
         parser.error("--push-down and --push-up need --no-sonar with --mode hold; "
                      "the height hold sets its own push")
+    if args.max_seconds is not None and not (math.isfinite(args.max_seconds) and args.max_seconds > 0):
+        parser.error("--max-seconds must be a positive number of seconds")
     if args.hold_seconds is None:
         args.hold_seconds = 300.0 if args.mode == "statue" else 60.0
     if args.mode != "height" and any(v is not None for v in (args.height_kp, args.height_ki, args.height_kd)):
@@ -717,8 +723,14 @@ def main(argv=None):
             server = CommandServer(runtime.status, port=args.port, token=args.token).start()
             print(f"Ready in {args.mode} mode{' (dry run)' if args.dry_run else ''}. "
                   f"Status v{link.version} firmware. Commands on TCP port {server.port}: status, arm, abort, stop.")
+            until = None
+            if args.max_seconds is not None:
+                until = time.monotonic() + args.max_seconds
+                print(f"Time limit: the run stops {args.max_seconds:.0f} s from now, thrusters off.", flush=True)
             try:
-                runtime.run(commands=server.pending)
+                runtime.run(commands=server.pending, until=until)
+                if until is not None and time.monotonic() >= until:
+                    print(f"Time limit of {args.max_seconds:.0f} s reached; stopping.", flush=True)
             finally:
                 for _ in range(50):
                     samples = output.stop()

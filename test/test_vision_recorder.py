@@ -137,7 +137,7 @@ class Fakes:
 
     def __init__(self, recorder_launcher, fail_on_bus=False):
         self.launcher, self.fail_on_bus = recorder_launcher, fail_on_bus
-        self.vision_running_during_run = None
+        self.vision_running_during_run = self.until = None
 
     def modules(self):
         fake = self
@@ -198,8 +198,9 @@ class Fakes:
             def status(self):
                 return {}
 
-            def run(self, commands=None):
-                time.sleep(0.3)
+            def run(self, commands=None, until=None):
+                fake.until = until
+                time.sleep(0.3 if until is None else max(0.0, until - time.monotonic()))
                 fake.vision_running_during_run = controlsd_vision[0] is not None and controlsd_vision[0].running()
 
         class Server:
@@ -275,6 +276,20 @@ class ControlsdRecordsVisionTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no I2C bus", output)
         self.assertFalse(vision.running())  # the fake runner sleeps 60 s unless stopped
+
+    def test_max_seconds_ends_the_run_and_the_video(self):
+        started = time.monotonic()
+        code, vision, fakes, _, output = self.run_main(extra=("--max-seconds", "0.5"))
+        self.assertEqual(code, 0, output)
+        self.assertAlmostEqual(fakes.until - started, 0.5, delta=0.5)
+        self.assertRegex(output, r"Time limit of \d+ s reached")
+        self.assertFalse(vision.running())
+
+    def test_max_seconds_must_be_positive(self):
+        for value in ("0", "-5", "nan"):
+            with self.subTest(value=value), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                controlsd.main(["--params", "x.json", "--max-seconds", value])
 
     def test_no_vision_option(self):
         code, vision, fakes, _, output = self.run_main(extra=("--no-vision",))
