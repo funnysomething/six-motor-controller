@@ -22,7 +22,9 @@ Legs, in order (--legs changes the order or leaves one out):
   SURFACE   let go of front and left, raise the target to the starting depth
   DONE      thrusters off
 
-Each target moves at `speed` m/s. A leg ends when its axis is within
+Each target moves at `speed` m/s, 0.03 by default, and controlsd limits the
+position control to that speed and to 0.6 N forward, 0.5 N sideways and
+0.6 N vertical. A leg ends when its axis is within
 ARRIVE_M of the goal and slower than ARRIVE_SPEED for ARRIVE_HOLD_S, or
 when its time runs out (the distance at `speed`, plus LEG_SPARE_S); the run
 then goes on to the next leg and notes it. An axis with no sonar fix for 3 s
@@ -55,7 +57,9 @@ STILL_GYRO_STD = 0.035  # rad/s
 MAX_SETTLE_S = 30.0
 ACQUIRE_S = 15.0
 ARRIVE_M = 0.05
-ARRIVE_SPEED = 0.03
+ARRIVE_SPEED = 0.015
+EDGE_SPEED = 0.03  # m/s, about 1 inch a second
+EDGE_MAX_FORCE_N = (0.6, 0.5, 0.6)  # forward, sideways, vertical push limit for the position control
 ARRIVE_HOLD_S = 2.0
 LEG_SPARE_S = 30.0
 CORNER_S = 10.0
@@ -86,7 +90,7 @@ class TankEdges:
 
     exit_on_done = True
 
-    def __init__(self, stabilizer, start_delay_s=10.0, still_s=5.0, speed_m_s=0.08,
+    def __init__(self, stabilizer, start_delay_s=10.0, still_s=5.0, speed_m_s=EDGE_SPEED,
                  floor_m=0.25, front_m=0.30, left_m=0.30, legs=LEGS,
                  expected_m=(7 * FEET, 3 * FEET, 3 * FEET), imu_timeout_s=0.05,
                  max_overruns=3, max_pressure_rise_hPa=20.0):

@@ -23,7 +23,7 @@ import numpy as np
 
 from .. import params as P
 from ..sequence import Sequence, load_sequence, total_seconds
-from ..tank_edges import FEET, LEGS, TankEdges
+from ..tank_edges import EDGE_MAX_FORCE_N, EDGE_SPEED, FEET, LEGS, TankEdges
 from ..allocation import to_pi_order
 from ..calibration.dive import CalibrationDive
 from ..calibration.imu import ImuCorrection
@@ -407,8 +407,8 @@ def main(argv=None):
                         help="edges: metres from the down sonar to the floor to stop at (default 0.25)")
     parser.add_argument("--left-standoff", type=float, default=0.30,
                         help="edges: metres from the left sonar to the left wall to stop at (default 0.30)")
-    parser.add_argument("--speed", type=float, default=0.08,
-                        help="edges: metres per second each target moves (default 0.08, at most 0.10)")
+    parser.add_argument("--speed", type=float, default=EDGE_SPEED,
+                        help=f"edges: metres per second the vehicle moves (default {EDGE_SPEED}, 0.01-0.10)")
     parser.add_argument("--legs", default=",".join(LEGS),
                         help=f"edges: legs in order, any of {', '.join(LEGS)} (default {','.join(LEGS)})")
     parser.add_argument("--max-active", type=int, choices=range(1, 7), metavar="1-6",
@@ -503,8 +503,8 @@ def main(argv=None):
         args.legs = [leg.strip() for leg in args.legs.split(",") if leg.strip()]
         if not args.legs or any(leg not in LEGS for leg in args.legs) or len(set(args.legs)) != len(args.legs):
             parser.error(f"--legs takes {', '.join(LEGS)}, each at most once")
-        if not 0.02 <= args.speed <= 0.10:
-            parser.error("--speed must be 0.02-0.10 m/s")
+        if not 0.01 <= args.speed <= 0.10:
+            parser.error("--speed must be 0.01-0.10 m/s")
         for name in ("front_standoff", "floor_standoff", "left_standoff"):
             if not 0.15 <= getattr(args, name) <= 2.5:
                 parser.error(f"--{name.replace('_', '-')} must be 0.15-2.5 m")
@@ -540,6 +540,11 @@ def main(argv=None):
         # The vehicle is balanced and neutrally buoyant: the motion model
         # predicts no net buoyancy unless --buoyancy says otherwise.
         params["hydro"]["net_buoyancy_N"] = 0.0 if args.buoyancy is None else args.buoyancy
+        # Slow: the position controller closes any gap to its target at no
+        # more than --speed, and pushes no harder than EDGE_MAX_FORCE_N.
+        params["control"]["max_speed_m_s"] = args.speed
+        params["control"]["max_force_N"] = [min(a, b) for a, b in
+                                            zip(params["control"]["max_force_N"], EDGE_MAX_FORCE_N)]
     if args.down_sensor is not None:
         # Swap so the down role reads this ESP32 sensor; front and left keep the others.
         order = params["sonar"]["esp32_sensor"]
