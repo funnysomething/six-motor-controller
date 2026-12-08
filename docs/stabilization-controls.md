@@ -693,6 +693,30 @@ Next to the run's log, for example `logs/seq-dof_check-<time>.jsonl`, it writes 
 
 `--vision-no-hoop` records statues only and leaves out the hoop tracker, which uses the most Pi CPU. Check `overruns` in the run log the first time vision runs alongside a sequence; `--realtime` gives the control loop priority over vision if it overruns. The model is the 32-mask-map one in `testudo_training/runs/underwater_seg_trial_imx/best_imx_model/`. To use the 8-mask-map model, set `IMX500_SEG_MODEL_DIR` to `$PWD/testudo_training/runs/underwater_seg_trial_m8_imx/best_imx_model` before the command.
 
+**Find and touch the statue with the camera.** `--mode statue` uses the live camera to find the Testudo statue, steer to it and touch it, with no link in the water:
+
+    python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode statue --detach
+
+It needs the IMU calibration and the motor map, and the vehicle balanced and close to neutral. It never uses the sonars. The camera runner sends each frame's statue tracks to `controlsd` over a Unix datagram socket, and the mission reads them at every control step. The run goes through these phases:
+
+1. START_DELAY, 10 s, and SURFACE_CAL, 5 s: thrusters off, gyro bias and level measured.
+2. WAIT_VISION: thrusters off until the first camera message. The network takes about 45 s to load after boot. With no message in 150 s it stops.
+3. SCAN: it holds level and turns on the spot at 15 deg/s. After each full turn with nothing seen it SINKs, pushing 0.3 N down on T3-T5 for 3 s, and scans again. After 3 turns it stops with "statue not found".
+4. APPROACH: it turns toward the statue. It pushes forward with up to 0.3 N on T1 and T2 together, but only while the heading error is under 12 deg, and less as the statue grows in the frame. When the statue sits more than 10 deg above or below the image centre, it stops and heaves on T3-T5 until the statue is within 4 deg.
+5. LOST: no statue for 1.5 s. It holds the last heading for 2 s, then scans, turning first toward the side where it last saw the statue.
+6. TOUCH: once the statue fills 80% of the frame height, about 0.3 m away for a 25 cm statue, it pushes forward with 0.25 N for 6 s. Nothing senses contact, so the push is timed.
+7. BACK_OFF: 0.3 N reverse for 2.5 s, then DONE: thrusters off and `controlsd` exits.
+
+Turning and pushing forward use T1 and T2, with T3-T5 only for level. Heave uses T3-T5 alone. The two never run together, so the run stays within 3 thrusters at once. It stops with the thrusters off if camera messages stop for 2 s, after 180 s from the first camera message (`--hold-seconds` changes this), and on the usual IMU, ESP32, overrun, leak and 45 deg tilt checks. `--no-vision` is refused in this mode. `--buoyancy N` adds a steady push down for a vehicle that floats, or up for a negative value.
+
+The statue it steers to is a track the reflection pair rule marked real, or, when there is none, the largest track not marked as a reflection. A lone statue with no reflection in view stays undecided in the vision state, so waiting for "confirmed" would never start a run.
+
+The heading goal is the yaw at the time of the frame plus the statue's bearing in the image, so the camera's delay does not make it overshoot. The bearing assumes the camera looks straight ahead along the vehicle, level, with the image right side to starboard. `--camera-focal` sets the focal length in pixels at 1280 wide; the default, 1283, is the 965 px lens value times 1.33 for water behind a flat port. In simulation it still touched the statue with the focal length a third wrong.
+
+Check the camera direction on land before the first tank run. Run with `--dry-run` and the vehicle on a table, hold the statue to the right of the camera, and check that `statue_seen.bearing_deg` in the log is positive and `goal_yaw_deg` is to starboard of `rpy_deg[2]`. A statue below the image centre gives a positive `elevation_deg`. If either sign is wrong, the camera is mounted rotated or mirrored, and this mode must not run in the water until the mission accounts for it. The log also has `statue_phase`, `surge_N`, `heave_N`, `scans_done` and `vision_age_s` for each control step.
+
+In the plant simulator, with a pinhole camera that delivers frames 0.12 s late at 15 FPS and a 25 cm statue on the floor 1 m in front of the camera, it touched the statue and backed off 28 s after the camera started. With the statue behind it, it turned about 150 deg before seeing it and finished in 40 s. With no statue it gave up after three turns, and when the camera stopped mid-approach it turned the thrusters off. The simulator has no contact, so these runs show the steering, not what happens when the nose meets the statue.
+
 ### 8.2 Simulation results
 
 With the simulator's estimated parameters:

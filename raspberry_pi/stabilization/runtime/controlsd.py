@@ -23,6 +23,7 @@ import numpy as np
 
 from .. import params as P
 from ..sequence import Sequence, load_sequence, total_seconds
+from ..statue_approach import ApproachPlan, StatueApproach
 from ..tank_edges import EDGE_MAX_FORCE_N, EDGE_SPEED, FEET, LEGS, TankEdges
 from ..allocation import to_pi_order
 from ..calibration.dive import CalibrationDive
@@ -206,6 +207,8 @@ class Runtime:
             max_percent=self.stab.params["motor"]["max_percent"])
         if hasattr(mission, "setpoints"):
             snapshot.update(manual_pct=list(mission.setpoints), run_seconds=mission.run_seconds)
+        if hasattr(mission, "log_fields"):
+            snapshot.update(mission.log_fields())
         if self.live_print_every is not None and mission.mode == "HOLD" and now >= self.next_live_print:
             self.next_live_print = now + self.live_print_every
             print(tilt_view.line(snapshot, snapshot["pi_motor"]), flush=True)
@@ -306,7 +309,7 @@ GENTLE_INTEGRAL_LIMIT_NM = (0.15, 0.15, 0.03)
 
 
 def build_mission(params, args):
-    gentle = args.no_sonar or args.mode in ("height", "tilt", "edges")
+    gentle = args.no_sonar or args.mode in ("height", "tilt", "edges", "statue")
     bandwidth = getattr(args, "attitude_bandwidth", None)
     if bandwidth is None and gentle:
         bandwidth = TILT_ATTITUDE_BANDWIDTH if args.mode == "tilt" else GENTLE_ATTITUDE_BANDWIDTH
@@ -334,6 +337,10 @@ def build_mission(params, args):
         plan.surface_cal_s = 5.0
     if args.mode == "sequence":
         return Sequence(stab, args.sequence_data)
+    if args.mode == "statue":
+        return StatueApproach(stab, args.vision_inbox, ApproachPlan(
+            start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
+            buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy, focal_px=args.camera_focal))
     if args.mode == "edges":
         return TankEdges(stab, start_delay_s=args.start_delay, still_s=plan.surface_cal_s, speed_m_s=args.speed,
                          floor_m=args.floor_standoff, front_m=args.front_standoff, left_m=args.left_standoff,
@@ -363,7 +370,8 @@ def start_vision(args):
         return None
     from .vision_recorder import VisionRecorder
     stem = args.log or time.strftime(f"logs/{args.mode}-%Y%m%d-%H%M%S.jsonl")
-    return VisionRecorder(stem, hoop=not args.vision_no_hoop).start()
+    inbox = getattr(args, "vision_inbox", None)
+    return VisionRecorder(stem, hoop=not args.vision_no_hoop, publish=inbox.path if inbox else None).start()
 
 
 def detach(argv, args):
@@ -388,14 +396,16 @@ def detach(argv, args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
-    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual", "sequence", "edges"),
+    parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual", "sequence", "edges",
+                                           "statue"),
                         help="bench: out of water, pushes back against hand movements from where it rests; "
                              "height: in water, holds level and --hold-height on the down sonar, "
                              "without the calibration dive; tilt: in water, no sonar, holds roll and pitch "
                              "on T3, T4 and T5 only; manual: each thruster at a set percent for --hold-seconds per arm, "
                              "set with 'set N P' and 'seconds S' on the command port; "
                              "edges: in water, no link, goes down to the floor, forward to the front wall, "
-                             "left to the left wall, then back up", default="hold")
+                             "left to the left wall, then back up; statue: in water, no link, finds the Testudo "
+                             "statue with the AI camera, steers to it and touches it", default="hold")
     parser.add_argument("--hold-height", type=float,
                         help="metres above the floor (height mode: default the height where the hold starts; "
                              "hold and dive: default 0.40)")
@@ -422,7 +432,11 @@ def main(argv=None):
                         help=f"edges: legs in order, any of {', '.join(LEGS)} (default {','.join(LEGS)})")
     parser.add_argument("--max-active", type=int, choices=range(1, 7), metavar="1-6",
                         help="most thrusters running at once for this run (default control.max_active_thrusters, 3)")
-    parser.add_argument("--hold-seconds", type=float, default=60.0)
+    parser.add_argument("--hold-seconds", type=float,
+                        help="run length (default 60; statue mode: 180, its time limit from the first camera frame)")
+    parser.add_argument("--camera-focal", type=float, default=ApproachPlan.focal_px,
+                        help=f"statue mode: camera focal length in pixels at 1280 wide, in water "
+                             f"(default {ApproachPlan.focal_px:g}: the 965 px lens value times 1.33)")
     parser.add_argument("--start-delay", type=float, default=2.0,
                         help="seconds after arm before the still period (default 2)")
     parser.add_argument("--still-seconds", type=float,
@@ -492,9 +506,20 @@ def main(argv=None):
     if (args.push_down or args.push_up) and (not args.no_sonar or args.mode == "height"):
         parser.error("--push-down and --push-up need --no-sonar with --mode hold; "
                      "the height hold sets its own push")
-    if args.mode != "height" and any(v is not None for v in (args.height_kp, args.height_ki, args.height_kd,
-                                                               args.buoyancy)):
-        parser.error("--height-kp, --height-ki, --height-kd and --buoyancy need --mode height")
+    if args.hold_seconds is None:
+        args.hold_seconds = 180.0 if args.mode == "statue" else 60.0
+    if args.mode != "height" and any(v is not None for v in (args.height_kp, args.height_ki, args.height_kd)):
+        parser.error("--height-kp, --height-ki and --height-kd need --mode height")
+    if args.buoyancy is not None and args.mode not in ("height", "statue"):
+        parser.error("--buoyancy needs --mode height or statue")
+    if args.mode == "statue":
+        if args.no_vision:
+            parser.error("--mode statue steers by the camera: it cannot run with --no-vision")
+        if args.no_sonar:
+            parser.error("--mode statue never uses the sonars; leave out --no-sonar")
+        args.auto_arm = True
+        if args.start_delay == 2.0:
+            args.start_delay = 10.0  # time to put it in the water after a detached start
     if any(v is not None and v < 0 for v in (args.height_kp, args.height_ki, args.height_kd)):
         parser.error("PID gains must not be negative")
     if args.push_down and args.push_up:
@@ -535,7 +560,7 @@ def main(argv=None):
         args.auto_arm = True
         if args.max_percent is None and "max_percent" in args.sequence_data:
             args.max_percent = float(args.sequence_data["max_percent"])
-    if args.log is None and args.mode in ("tilt", "sequence", "height", "edges"):
+    if args.log is None and args.mode in ("tilt", "sequence", "height", "edges", "statue"):
         # These runs always keep their log, for reading after the vehicle is back.
         os.makedirs("logs", exist_ok=True)
         name = "seq-" + args.sequence_data.get("name", "run") if args.mode == "sequence" else args.mode
@@ -576,7 +601,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence", "edges") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence", "edges", "statue") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:
@@ -607,6 +632,10 @@ def main(argv=None):
 
     signal.signal(signal.SIGTERM, stop_on_term)
     pwm_map = mc.parse_pwm_map(args.pwm_map) if args.pwm_map else mc.DEFAULT_PWM_MAP
+    args.vision_inbox = None
+    if args.mode == "statue":
+        from .vision_link import Inbox
+        args.vision_inbox = Inbox()
     mission = build_mission(params, args)
     if args.log:
         print(f"Logging every control step to {args.log}")
@@ -619,6 +648,8 @@ def main(argv=None):
     # time), which overlaps the start delay. It is its own low-priority process and never drives a motor.
     vision = start_vision(args)
     try:
+        if args.mode == "statue" and vision is None:
+            raise RuntimeError("statue mode needs the camera, and it did not start")
         with SMBus(args.bus) as bus:
             link = Esp32Link(bus, i2c_msg, mc.I2C_ADDRESS, pwm_map)
             # Claim DIR only after the ESP32 acknowledges zero PWM, as motor_control.py does.
@@ -679,6 +710,8 @@ def main(argv=None):
             log.close()
         if vision is not None:
             vision.stop()  # last: the thrusters are already off and DIR released
+        if args.vision_inbox is not None:
+            args.vision_inbox.close()
     return 0
 
 

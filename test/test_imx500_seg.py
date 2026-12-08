@@ -266,6 +266,20 @@ class FakeCameraTests(unittest.TestCase):
         self.assertTrue(video)
         self.assertTrue(imx500_seg.process_alive(os.getpid()))
 
+    def test_publishes_statue_tracks_to_controlsd(self):
+        from raspberry_pi.stabilization.runtime.vision_link import Inbox
+        path = os.path.join(tempfile.mkdtemp(), 'v.sock')
+        inbox = Inbox(path)
+        try:
+            _, lines, _ = self.run_fake((0, 0, 4056, 3040), frames=4, extra=('--publish', path))
+            got = inbox.poll()
+        finally:
+            inbox.close()
+        self.assertEqual(len(got), 4)
+        self.assertEqual([m['t'] for m in got], [line['t_mono'] for line in lines[1:]])
+        self.assertEqual(got[-1]['frame'], [1280, 960])
+        self.assertEqual(got[-1]['tracks'][0]['box'], [750., 300., 950., 500.])
+
     def test_cropped_view_stops_before_tracking(self):
         with self.assertRaises(RuntimeError):
             self.run_fake((1014, 760, 2028, 1520))

@@ -1,0 +1,242 @@
+"""controlsd --mode statue: find the statue with the camera, steer to it and touch it.
+
+The closed-loop tests run the real controlsd Runtime, Stabilizer, allocator and output layer against the
+plant simulator, with a pinhole camera that sees a statue standing on the tank floor.
+"""
+
+import argparse
+import contextlib
+import io
+import json
+import math
+import os
+import tempfile
+import time
+import unittest
+
+import numpy as np
+
+from raspberry_pi.stabilization import params as P
+from raspberry_pi.stabilization.mathutil import q_to_R
+from raspberry_pi.stabilization.plant import Plant
+from raspberry_pi.stabilization.runtime import controlsd
+from raspberry_pi.stabilization.runtime.controlsd import Runtime
+from raspberry_pi.stabilization.runtime.hal import MotorOutput
+from raspberry_pi.stabilization.runtime.vision_link import Inbox, Sender, frame_message
+from raspberry_pi.stabilization.statue_approach import (APPROACH, BACK_OFF, SCAN, SINK, TOUCH, ApproachPlan,
+                                                        StatueApproach, pick_statue)
+from raspberry_pi.stabilization.supervisor import ABORT, DONE
+from test.test_runtime import Pin, PlantClock, PlantImu, PlantLink
+
+WIDTH, HEIGHT = 1280, 960
+
+
+def message(t, *tracks, frame=(WIDTH, HEIGHT)):
+    return dict(t=t, frame=list(frame), network=True,
+                tracks=[dict(id=i, label=label, box=list(box), clipped=[]) for i, (label, box) in enumerate(tracks)])
+
+
+class PickStatueTest(unittest.TestCase):
+    def test_bearing_and_elevation_signs(self):
+        s = pick_statue(message(1.0, ("undecided", (900, 600, 1000, 700))), 1283)
+        self.assertGreater(s.bearing, 0)  # right of centre: starboard
+        self.assertGreater(s.elevation, 0)  # below centre
+        self.assertAlmostEqual(math.degrees(s.bearing), math.degrees(math.atan2(310, 1283)), places=6)
+        self.assertAlmostEqual(s.fill, 100 / 960)
+
+    def test_never_a_reflection_and_real_first(self):
+        self.assertIsNone(pick_statue(message(1.0, ("reflection", (0, 0, 500, 500))), 1283))
+        s = pick_statue(message(1.0, ("undecided", (0, 0, 400, 400)), ("real", (600, 400, 650, 450)),
+                                ("reflection", (100, 100, 900, 900))), 1283)
+        self.assertEqual(s.label, "real")
+        s = pick_statue(message(1.0, ("undecided", (0, 0, 40, 40)), ("undecided", (600, 400, 800, 600))), 1283)
+        self.assertEqual(s.track_id, 1)  # the largest when nothing is decided
+
+    def test_focal_scales_with_frame_width(self):
+        a = pick_statue(message(1.0, ("undecided", (900, 400, 1000, 500))), 1283)
+        b = pick_statue(message(1.0, ("undecided", (450, 200, 500, 250)), frame=(640, 480)), 1283)
+        self.assertAlmostEqual(a.bearing, b.bearing)
+
+
+class VisionLinkTest(unittest.TestCase):
+    def test_messages_arrive_and_a_missing_listener_is_harmless(self):
+        path = os.path.join(tempfile.mkdtemp(), "v.sock")
+        sender = Sender(path)
+        sender.send(b"{}")  # nobody bound yet
+        self.assertEqual(sender.dropped, 1)
+        inbox = Inbox(path)
+        try:
+            self.assertEqual(inbox.poll(), [])
+
+            class Track:
+                id, label = 4, "real"
+
+            class Blob:
+                box, clipped = (1.0, 2.0, 3.0, 4.0), frozenset({"left"})
+
+            sender.send(frame_message(12.5, (1280, 960), [(Blob(), Track())], True))
+            sender.send(b"not json")
+            got = inbox.poll()
+            self.assertEqual(len(got), 1)
+            self.assertEqual(got[0]["tracks"][0], dict(id=4, label="real", box=[1.0, 2.0, 3.0, 4.0], clipped=["left"]))
+            self.assertEqual(inbox.bad, 1)
+        finally:
+            inbox.close()
+            sender.close()
+        self.assertFalse(os.path.exists(path))
+
+
+class StatueCamera:
+    """Pinhole camera on the plant, looking along body X; delivers frames late, like the real one."""
+
+    def __init__(self, plant, clock, statue, size=(0.18, 0.25), focal=1283.0, fps=15.0, latency_s=0.12,
+                 offset=(0.2, 0.0, 0.0), stop_at=None):
+        self.plant, self.clock = plant, clock
+        self.statue = None if statue is None else np.asarray(statue, float)
+        self.size, self.focal, self.period, self.latency = size, focal, 1.0 / fps, latency_s
+        self.offset = np.asarray(offset, float)
+        self.next_frame = clock.now
+        self.queue = []
+        self.stop_at = None if stop_at is None else clock.now + stop_at  # seconds after the start
+        self.closest_m = math.inf
+
+    def camera_position(self):
+        return self.plant.p + q_to_R(self.plant.q) @ self.offset
+
+    def frame(self, t):
+        tracks = []
+        if self.statue is not None:
+            camera = self.camera_position()
+            self.closest_m = min(self.closest_m, float(np.linalg.norm((self.statue - camera)[:2])) - self.size[0] / 2)
+            d = q_to_R(self.plant.q).T @ (self.statue - camera)
+            if d[0] > 0.05:
+                u, v = WIDTH / 2 + self.focal * d[1] / d[0], HEIGHT / 2 + self.focal * d[2] / d[0]
+                hw, hh = self.focal * self.size[0] / 2 / d[0], self.focal * self.size[1] / 2 / d[0]
+                box = [u - hw, v - hh, u + hw, v + hh]
+                if box[2] > 0 and box[0] < WIDTH and box[3] > 0 and box[1] < HEIGHT:
+                    clipped = [side for side, out in (("left", box[0] < 0), ("top", box[1] < 0),
+                                                      ("right", box[2] > WIDTH), ("bottom", box[3] > HEIGHT)) if out]
+                    box = [max(box[0], 0), max(box[1], 0), min(box[2], WIDTH), min(box[3], HEIGHT)]
+                    tracks.append(dict(id=1, label="undecided", box=box, clipped=clipped))
+        return dict(t=t, frame=[WIDTH, HEIGHT], network=True, tracks=tracks)
+
+    def poll(self):
+        now = self.clock.now
+        while self.next_frame <= now:
+            if self.stop_at is None or self.next_frame < self.stop_at:
+                self.queue.append((self.next_frame + self.latency, self.frame(self.next_frame)))
+            self.next_frame += self.period
+        ready = [m for at, m in self.queue if at <= now]
+        self.queue = [(at, m) for at, m in self.queue if at > now]
+        return ready
+
+
+def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=260, **camera):
+    """The mission through controlsd's Runtime and the plant. Returns (mission, camera, plant, log lines)."""
+    wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
+    params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
+    plant = Plant(params, position=start, euler=(0.0, 0.0, math.radians(yaw_deg)))
+    clock = PlantClock(plant)
+    cam = StatueCamera(plant, clock, statue, **camera)
+    args = argparse.Namespace(mode="statue", no_sonar=False, attitude_bandwidth=None, hold_height=None,
+                              hold_seconds=180.0, start_delay=1.0, push_down=0.0, push_up=0.0, still_seconds=2.0,
+                              buoyancy=None, camera_focal=ApproachPlan.focal_px, vision_inbox=cam)
+    mission = controlsd.build_mission(params, args)
+    pins = [Pin() for _ in range(6)]
+    link = PlantLink(plant, params, pins, clock)
+    output = MotorOutput(link, pins, clock=clock)
+    log = io.StringIO()
+    runtime = Runtime(params, PlantImu(plant), output, mission, clock=clock, sleep=clock.sleep, log=log)
+    runtime.handle_command("arm", clock.now)
+    active = []
+    original = plant.set_percents
+
+    def watch(percents):
+        active.append(sum(1 for p in percents if p))
+        original(percents)
+
+    plant.set_percents = watch
+    with contextlib.redirect_stdout(io.StringIO()):
+        runtime.run(until=clock.now + seconds)
+    lines = [json.loads(line) for line in log.getvalue().splitlines()]
+    return mission, cam, plant, lines, max(active), runtime
+
+
+class ClosedLoopTest(unittest.TestCase):
+    def phases(self, lines):
+        seen = []
+        for line in lines:
+            if not seen or seen[-1] != line["statue_phase"]:
+                seen.append(line["statue_phase"])
+        return seen
+
+    def test_statue_ahead_is_touched(self):
+        mission, cam, plant, lines, most, runtime = run_approach()
+        self.assertEqual(mission.mode, DONE, mission.reason)
+        self.assertTrue(mission.touched, mission.reason)
+        self.assertLess(cam.closest_m, 0.08)  # the nose reached the statue
+        phases = self.phases(lines)
+        self.assertLess(phases.index(APPROACH), phases.index(TOUCH))
+        self.assertLess(phases.index(TOUCH), phases.index(BACK_OFF))
+        self.assertLessEqual(most, 3)  # the current limit holds the whole run
+        self.assertEqual(lines[-1]["thrusters_pct"], [0.0] * 6)
+        self.assertEqual(runtime.status()["overruns"], 0)
+
+    def test_statue_behind_is_found_by_scanning(self):
+        mission, cam, _, lines, most, _ = run_approach(yaw_deg=180.0)
+        self.assertTrue(mission.touched, mission.reason)
+        phases = self.phases(lines)
+        self.assertLess(phases.index(SCAN), phases.index(APPROACH))
+        self.assertLess(cam.closest_m, 0.08)
+        self.assertLessEqual(most, 3)
+
+    def test_camera_focal_off_by_a_third_still_touches(self):
+        # The focal length in water is an estimate: steering must not depend on it being right.
+        mission, cam, _, _, _, _ = run_approach(yaw_deg=40.0, focal=965.0)
+        self.assertTrue(mission.touched, mission.reason)
+        self.assertLess(cam.closest_m, 0.08)
+
+    def test_no_statue_scans_sinks_and_gives_up(self):
+        mission, _, plant, lines, most, _ = run_approach(statue=None, seconds=200)
+        self.assertEqual(mission.mode, DONE)
+        self.assertIn("not found", mission.reason)
+        self.assertEqual(mission.scans_done, 3)
+        self.assertIn(SINK, self.phases(lines))
+        self.assertEqual(lines[-1]["thrusters_pct"], [0.0] * 6)
+        self.assertLessEqual(most, 3)
+
+    def test_camera_stopping_stops_the_thrusters(self):
+        mission, _, _, lines, _, _ = run_approach(yaw_deg=180.0, stop_at=25.0)
+        self.assertEqual(mission.mode, ABORT)
+        self.assertIn("camera messages stopped", mission.reason)
+        self.assertEqual(lines[-1]["thrusters_pct"], [0.0] * 6)
+
+    def test_waits_for_the_camera_then_gives_up(self):
+        plan = ApproachPlan(start_delay_s=0.0, still_s=0.1, vision_wait_s=1.0)
+        params = P.make_params()
+        from raspberry_pi.stabilization.control import Stabilizer
+        from raspberry_pi.stabilization.supervisor import Health
+
+        class Silent:
+            def poll(self):
+                return []
+
+        mission = StatueApproach(Stabilizer(params), Silent(), plan)
+        mission.arm(0.0)
+        for i in range(200):
+            out = mission.step(i * 0.02, Health())
+            self.assertEqual(out, [0.0] * 6)
+        self.assertEqual(mission.mode, ABORT)
+        self.assertIn("no camera messages", mission.reason)
+
+
+class ControlsdArgumentsTest(unittest.TestCase):
+    def test_statue_mode_needs_the_camera(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            controlsd.main(["--params", "x.json", "--mode", "statue", "--no-vision"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            controlsd.main(["--params", "x.json", "--mode", "hold", "--buoyancy", "0.2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

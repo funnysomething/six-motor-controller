@@ -122,6 +122,11 @@ class VisionRecorderTest(unittest.TestCase):
             self.assertIn("already exists", err.getvalue())
             self.assertEqual(Path(directory, "run-vision.mp4").read_text(), "old")
 
+    def test_publish_path_reaches_the_runner(self):
+        self.assertNotIn("--publish", VisionRecorder("x.jsonl").command())
+        command = VisionRecorder("x.jsonl", publish="/tmp/v.sock").command()
+        self.assertEqual(command[command.index("--publish") + 1], "/tmp/v.sock")
+
     def test_real_launcher_is_where_the_recorder_looks(self):
         self.assertTrue(VisionRecorder("x.jsonl").launcher.is_file())
         self.assertTrue(os.access(VisionRecorder("x.jsonl").launcher, os.X_OK))
@@ -227,7 +232,7 @@ class Fakes:
             stack.enter_context(patch.dict("sys.modules", self.modules()))
             stack.enter_context(patch.object(vision_recorder, "LAUNCHER", self.launcher))
             stack.enter_context(patch.object(VisionRecorder.__init__, "__defaults__",
-                                             (True, self.launcher, 10, None)))
+                                             (True, self.launcher, 10, None, None)))
             stack.enter_context(patch.object(controlsd, "start_vision", start_vision))
             stack.enter_context(patch.object(controlsd, "Runtime", RuntimeStub))
             stack.enter_context(patch.object(controlsd, "CommandServer", Server))

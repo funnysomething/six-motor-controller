@@ -44,6 +44,8 @@ def parse_args(argv=None):
     parser.add_argument('--focal', type=float, default=965.,
                         help='pixels at 1280 wide; nominal lens value, not an underwater calibration')
     parser.add_argument('--video', type=Path, help='optional annotated .mp4 (costs Pi CPU)')
+    parser.add_argument('--publish', help='Unix datagram socket to send each frame\'s statue tracks to '
+                                          '(controlsd --mode statue sets it)')
     parser.add_argument('--watch-pid', type=int,
                         help='stop, closing the log and video, once this process has ended (controlsd sets it)')
     args = parser.parse_args(argv)
@@ -271,7 +273,10 @@ def run(args):
         sensor={'output_size': SENSOR_MODE, 'bit_depth': 10},
         controls={'FrameRate': args.fps}, buffer_count=12))
     pipeline = Pipeline((args.width, args.height), input_size, args.conf, args.hoop and args.hoop_inline, args.focal)
-    worker = writer = None
+    worker = writer = sender = None
+    if args.publish:
+        from raspberry_pi.stabilization.runtime.vision_link import Sender, frame_message
+        sender = Sender(args.publish)
     print('Loading the network into the IMX500; the first load can take minutes.', flush=True)
     imx500.show_network_fw_progress_bar()
     camera.start()
@@ -310,6 +315,8 @@ def run(args):
                 missing += outputs is None  # network result not ready for this frame
                 t = time.monotonic() - begin
                 found, tracked, hoop, timing = pipeline.step(outputs, image, t)
+                if sender is not None:  # first, before the hoop and video work: controlsd steers on it
+                    sender.send(frame_message(begin + t, (args.width, args.height), tracked, outputs is not None))
                 hoop_t = None
                 if worker is not None:
                     worker.collect(timing)
@@ -357,6 +364,8 @@ def run(args):
             worker.close()
         if writer is not None:
             writer.release()
+        if sender is not None:
+            sender.close()
     elapsed = time.monotonic() - begin if begin is not None else 0.
     print(f'{frames} frames in {elapsed:.1f} s after the first frame ({frames / max(elapsed, 1e-9):.1f} FPS), '
           f'{missing} without network output. Log: {args.log}')
