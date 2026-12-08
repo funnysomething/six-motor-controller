@@ -123,6 +123,7 @@ class StatueApproach:
         self.headings = deque()  # (time, yaw) at every control step, for the frame-time lookup
         self.first_message_at = self.last_message_at = None
         self.navigation_started_at = None
+        self.countdown_s = None  # whole seconds until navigation, printed once each
         self.messages = 0
         self.seen = deque(maxlen=5)  # True per message with a statue in it
         self.sighting = None  # latest
@@ -165,6 +166,7 @@ class StatueApproach:
             age = round(self.stab.last_step - self.last_message_at, 3)
         return dict(
             statue_phase=self.mode, vision_messages=self.messages, vision_age_s=age,
+            camera_recording=self.first_message_at is not None, countdown_s=self.countdown_s,
             statue_seen=None if s is None else dict(t=s.t, id=s.track_id, label=s.label, bearing_deg=deg(s.bearing),
                                                     elevation_deg=deg(s.elevation), fill=round(s.fill, 3),
                                                     clipped=list(s.clipped)),
@@ -197,12 +199,28 @@ class StatueApproach:
                 self.abort(now, f"camera messages stopped for {plan.vision_gap_s:g} s: thrusters off")
             elif now - self.navigation_started_at > plan.run_s and self.mode not in (TOUCH, BACK_OFF):
                 self._enter(DONE, now, f"time limit {plan.run_s:g} s: statue not touched")
+        self._countdown(now)
         self._remember_heading(now)
         if self.mode not in ACTIVE:
             self.controlling = False
             self.surge = self.heave = 0.0
             return self.stab.idle(now)
         return self._control(now)
+
+    def _countdown(self, now):
+        """From the camera's first frame to navigation: print the seconds left, once each."""
+        if self.mode == START_DELAY:
+            left = self.plan.start_delay_s - (now - self.mode_since) + self.plan.still_s
+        elif self.mode == SURFACE_CAL:
+            left = self.plan.still_s - (now - self.mode_since)
+        else:
+            self.countdown_s = None
+            return
+        seconds = max(0, math.ceil(left))
+        if seconds != self.countdown_s:
+            self.countdown_s = seconds
+            what = "put it in the water" if self.mode == START_DELAY else "in the water, keep it still"
+            print(f"camera recording | {what} | navigation starts in {seconds} s", flush=True)
 
     # Settling and checks ----------------------------------------------------------------
 

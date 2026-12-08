@@ -390,7 +390,46 @@ def detach(argv, args):
     if args.log:
         print(f"Log: {args.log}")
     print(f"Stop it early with: kill -INT {process.pid}")
+    if args.mode == "statue":
+        follow(out, process)
     return 0
+
+
+CAMERA_ON = "] START_DELAY"
+FOLLOW_UNTIL = (CAMERA_ON, "] DONE", "] ABORT")
+
+
+def follow(out, process, poll_s=0.2, write=print):
+    """Show the detached run's output here until the camera is recording, so the operator knows when to
+    put the vehicle in the water. Losing ssh or Ctrl-C only stops the showing."""
+    write("Waiting for the camera to start recording (about 45 s after boot). Keep the vehicle out of the water.")
+    position, partial = 0, ""
+    try:
+        while True:
+            try:
+                with open(out) as handle:
+                    handle.seek(position)
+                    text = handle.read()
+                    position = handle.tell()
+            except OSError:
+                text = ""
+            lines = (partial + text).split("\n")
+            partial = lines.pop()
+            for line in lines:
+                write(line)
+                if CAMERA_ON in line:
+                    write(">>> CAMERA RECORDING: put the vehicle in the water now. The run continues on its own. <<<")
+                    return
+                if any(mark in line for mark in FOLLOW_UNTIL):
+                    return
+            if process.poll() is not None:
+                if partial:
+                    write(partial)
+                write(f"controlsd ended with code {process.returncode}.")
+                return
+            time.sleep(poll_s)
+    except KeyboardInterrupt:
+        write("\nStopped showing the output; the run goes on.")
 
 
 def main(argv=None):

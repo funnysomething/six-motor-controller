@@ -221,6 +221,9 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertGreaterEqual(first["START_DELAY"] - start, 40.0)  # not before the first camera frame
         self.assertTrue(all(line["thrusters_pct"] == [0.0] * 6 for line in lines if line["t"] < first[SCAN]))
         self.assertIn("time limit 20 s", mission.reason)
+        counting = [line["countdown_s"] for line in lines if line["countdown_s"] is not None]
+        self.assertEqual(sorted(set(counting), reverse=True), [3, 2, 1])  # 1 s delay + 2 s still; navigation at 0
+        self.assertFalse(any(line["camera_recording"] for line in lines if line["t"] < first["START_DELAY"]))
         self.assertAlmostEqual(first[DONE] - first[SCAN], 20.0, delta=0.1)
 
     def test_waits_for_the_camera_then_gives_up(self):
@@ -240,6 +243,46 @@ class ClosedLoopTest(unittest.TestCase):
             self.assertEqual(out, [0.0] * 6)
         self.assertEqual(mission.mode, ABORT)
         self.assertIn("no camera frame", mission.reason)
+
+
+class FollowTest(unittest.TestCase):
+    def test_shows_lines_until_the_camera_records(self):
+        out = os.path.join(tempfile.mkdtemp(), "run.out")
+        script = ["[ 1.00] WAIT_VISION: waiting for the camera to start recording; keep the vehicle out of the water\n",
+                  "camera recording | put it in the water | navigation starts in 15 s\n",
+                  "[ 2.00] START_DELAY: camera recording: put the vehicle in the water now; navigation st",
+                  "arts in 15 s\n", "camera recording | put it in the water | navigation starts in 14 s\n"]
+
+        class Process:
+            returncode = None
+
+            def poll(self):
+                if script:
+                    with open(out, "a") as handle:
+                        handle.write(script.pop(0))
+                return None
+
+        shown = []
+        controlsd.follow(out, Process(), poll_s=0, write=shown.append)
+        self.assertIn("[ 2.00] START_DELAY: camera recording: put the vehicle in the water now; navigation starts in 15 s",
+                      shown)
+        self.assertNotIn("camera recording | put it in the water | navigation starts in 14 s", shown)
+        self.assertIn("CAMERA RECORDING: put the vehicle in the water now", shown[-1])
+
+    def test_stops_when_the_run_ends(self):
+        out = os.path.join(tempfile.mkdtemp(), "run.out")
+        with open(out, "w") as handle:
+            handle.write("controlsd error: no I2C bus")
+
+        class Ended:
+            returncode = 1
+
+            def poll(self):
+                return 1
+
+        shown = []
+        controlsd.follow(out, Ended(), poll_s=0, write=shown.append)
+        self.assertEqual(shown[-2:], ["controlsd error: no I2C bus", "controlsd ended with code 1."])
 
 
 class ControlsdArgumentsTest(unittest.TestCase):
