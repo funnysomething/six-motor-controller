@@ -40,7 +40,9 @@ run together, so the run fits the 3-thrusters-at-once limit.
 
 Which statue: a track marked real (the reflection pair rule decided it) if there is one, otherwise the
 largest track not marked as a reflection. A lone statue with no reflection in view stays undecided in the
-vision state, so waiting for "confirmed" would never start.
+vision state, so waiting for "confirmed" would never start. With any_statue (--any-statue) the labels are
+ignored: it steers to the first statue track it sees, reflection or not, and keeps that track while it is
+in view; when that track is gone, it takes the largest.
 
 Bearing: the camera is taken to look straight ahead along body X, level, with image right to starboard.
 The heading goal is the yaw at the frame's time plus the bearing, so the camera's delay does not make
@@ -71,6 +73,7 @@ class ApproachPlan:
     still_s: float = 5.0
     run_s: float = 200.0  # navigation time: from the end of the still period to giving up
     vision_gap_s: float = 2.0  # no message this long: hold still until the camera is back
+    any_statue: bool = False  # ignore the reflection labels; follow the first statue track seen
     focal_px: float = 1283.0  # at 1280 wide: the 965 px lens value times 1.33 for water behind a flat port
     # Turning. Yaw is light and barely damped: on 2026-12-07 a 0.1 N push on T1 and T2 for 2 s reached
     # 32-44 deg/s and the vehicle coasted at 11-14 deg/s after it. So the mission sets the turn rate from the
@@ -144,14 +147,25 @@ class Sighting:
     clipped: tuple
 
 
-def pick_statue(message, focal_px):
-    """The statue to steer to in one camera message, or None."""
-    tracks = [t for t in message.get("tracks", ()) if t.get("label") != "reflection"]
-    if not tracks:
-        return None
-    real = [t for t in tracks if t.get("label") == "real"]
+def pick_statue(message, focal_px, any_statue=False, keep_id=None):
+    """The statue to steer to in one camera message, or None.
+
+    any_statue ignores the reflection labels: every statue track counts, and the track keep_id, the one
+    it has been following, is kept while it is in view; otherwise the largest.
+    """
     area = lambda t: max(0.0, t["box"][2] - t["box"][0]) * max(0.0, t["box"][3] - t["box"][1])
-    track = max(real or tracks, key=area)
+    if any_statue:
+        tracks = list(message.get("tracks", ()))
+        if not tracks:
+            return None
+        kept = [t for t in tracks if keep_id is not None and t.get("id") == keep_id]
+        track = kept[0] if kept else max(tracks, key=area)
+    else:
+        tracks = [t for t in message.get("tracks", ()) if t.get("label") != "reflection"]
+        if not tracks:
+            return None
+        real = [t for t in tracks if t.get("label") == "real"]
+        track = max(real or tracks, key=area)
     width, height = message.get("frame", (1280, 960))
     focal = focal_px * width / 1280.0
     x0, y0, x1, y1 = track["box"]
@@ -383,7 +397,8 @@ class StatueApproach:
                 self.first_message_at = now
             self.last_message_at = now
             self.messages += 1
-            sighting = pick_statue(message, self.plan.focal_px)
+            keep = None if self.sighting is None else self.sighting.track_id
+            sighting = pick_statue(message, self.plan.focal_px, self.plan.any_statue, keep)
             self.seen.append(sighting is not None)
             if sighting is not None:
                 self.sighting = sighting

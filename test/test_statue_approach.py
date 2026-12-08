@@ -52,6 +52,15 @@ class PickStatueTest(unittest.TestCase):
         s = pick_statue(message(1.0, ("undecided", (0, 0, 40, 40)), ("undecided", (600, 400, 800, 600))), 1283)
         self.assertEqual(s.track_id, 1)  # the largest when nothing is decided
 
+    def test_any_statue_ignores_reflections_and_keeps_the_first(self):
+        only = message(1.0, ("reflection", (0, 0, 500, 500)))
+        self.assertIsNone(pick_statue(only, 1283))
+        self.assertEqual(pick_statue(only, 1283, any_statue=True).label, "reflection")
+        both = message(1.0, ("undecided", (0, 0, 100, 100)), ("real", (600, 400, 900, 700)))
+        self.assertEqual(pick_statue(both, 1283, any_statue=True).track_id, 1)  # largest first
+        self.assertEqual(pick_statue(both, 1283, any_statue=True, keep_id=0).track_id, 0)  # then keeps it
+        self.assertEqual(pick_statue(both, 1283, any_statue=True, keep_id=7).track_id, 1)  # gone: largest
+
     def test_focal_scales_with_frame_width(self):
         a = pick_statue(message(1.0, ("undecided", (900, 400, 1000, 500))), 1283)
         b = pick_statue(message(1.0, ("undecided", (450, 200, 500, 250)), frame=(640, 480)), 1283)
@@ -140,7 +149,7 @@ TANK = dict(plant_hydro=dict(i_eff=[0.029, 0.070, 0.04], ang_drag_lin=[0.08, 0.1
 
 def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=500,
                  hold_seconds=300.0, plant_hydro=None, gyro_noise=0.002, yaw_drift_Nm=0.0, bench=True,
-                 scan_lift=ApproachPlan.scan_lift_N, **camera):
+                 scan_lift=ApproachPlan.scan_lift_N, any_statue=False, **camera):
     """The mission through controlsd's Runtime and the plant. Returns (mission, camera, plant, log lines)."""
     wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
     params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
@@ -152,7 +161,7 @@ def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0
     args = argparse.Namespace(mode="statue", no_sonar=False, attitude_bandwidth=None, hold_height=None,
                               hold_seconds=hold_seconds, start_delay=1.0, push_down=0.0, push_up=0.0, still_seconds=2.0,
                               buoyancy=None, camera_focal=ApproachPlan.focal_px, vision_inbox=cam,
-                              scan_lift=scan_lift)
+                              scan_lift=scan_lift, any_statue=any_statue)
     mission = controlsd.build_mission(params, args)
     if bench:  # controlsd reads the bias on the bench while the camera loads
         mission.bench_bias = plant.gyro_bias.copy()
