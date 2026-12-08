@@ -13,10 +13,12 @@ import os
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock
 
 import numpy as np
 
 from raspberry_pi.stabilization import params as P
+from raspberry_pi.stabilization.control import Stabilizer
 from raspberry_pi.stabilization.mathutil import q_to_R
 from raspberry_pi.stabilization.plant import Plant
 from raspberry_pi.stabilization.runtime import controlsd
@@ -25,7 +27,7 @@ from raspberry_pi.stabilization.runtime.hal import MotorOutput
 from raspberry_pi.stabilization.runtime.vision_link import Inbox, Sender, frame_message
 from raspberry_pi.stabilization.statue_approach import (APPROACH, BACK_OFF, LOST, SCAN, SINK, TOUCH, ApproachPlan,
                                                         StatueApproach, pick_statue)
-from raspberry_pi.stabilization.supervisor import ABORT, DONE
+from raspberry_pi.stabilization.supervisor import ABORT, DONE, Health
 from test.test_runtime import Pin, PlantClock, PlantImu, PlantLink
 
 WIDTH, HEIGHT = 1280, 960
@@ -93,6 +95,57 @@ class VisionLinkTest(unittest.TestCase):
             inbox.close()
             sender.close()
         self.assertFalse(os.path.exists(path))
+
+
+class TouchAlignmentTest(unittest.TestCase):
+    def setUp(self):
+        self.vision = Mock()
+        self.mission = StatueApproach(Stabilizer(P.make_params()), self.vision)
+        self.mission.mode = APPROACH
+        self.mission.navigation_started_at = 0.0
+
+    def observe(self, now, box=None, clipped=(), health=None):
+        frame = message(now) if box is None else message(now, ("real", box))
+        if frame["tracks"]:
+            frame["tracks"][0]["clipped"] = clipped
+        self.vision.poll.return_value = [frame]
+        self.mission.step(now, health or Health())
+
+    def test_close_statue_waits_for_height_alignment(self):
+        high = (440, 3, 840, 771)  # fills 80%, just over 4 deg above centre
+        self.observe(0.0, high)
+        self.assertEqual(self.mission.mode, APPROACH)
+        self.assertAlmostEqual(self.mission.heave_sent, -0.75 * 0.55)
+        self.assertEqual(self.mission.surge_sent, 0.0)
+
+        self.observe(2.6, high)
+        self.observe(2.7, high)
+        self.assertEqual(self.mission.mode, APPROACH)
+        self.assertEqual(self.mission.heave_sent, 0.0)
+        self.assertEqual(self.mission.surge_sent, 0.0)
+
+        self.observe(2.8, (440, 96, 840, 864))
+        self.assertEqual(self.mission.mode, TOUCH)
+        self.assertEqual(self.mission.surge_sent, self.mission.plan.touch_N)
+
+    def test_clipped_statue_needs_a_visible_vertical_centre(self):
+        self.observe(0.0, (440, 0, 840, 960), clipped=("top", "bottom"))
+        self.assertEqual(self.mission.mode, APPROACH)
+        self.assertEqual(self.mission.heave_sent, 0.0)
+        self.assertEqual(self.mission.surge_sent, -self.mission.plan.back_N)
+
+        self.observe(0.1, (440, 40, 840, 960), clipped=("bottom",))
+        self.assertEqual(self.mission.mode, APPROACH)
+        self.assertGreater(self.mission.heave_sent, 0.0)
+        self.assertEqual(self.mission.surge_sent, 0.0)
+
+    def test_touch_requires_a_detection_in_the_latest_frame(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.observe(0.0, (440, 96, 840, 864), health=Health(imu_age_s=1.0))
+            self.assertEqual(self.mission.mode, APPROACH)
+            self.observe(0.1)
+        self.assertEqual(self.mission.mode, APPROACH)
+        self.assertEqual(self.mission.surge_sent, 0.0)
 
 
 class StatueCamera:
@@ -214,6 +267,17 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertLessEqual(most, 3)  # the current limit holds the whole run
         self.assertEqual(lines[-1]["thrusters_pct"], [0.0] * 6)
         self.assertEqual(runtime.status()["overruns"], 0)
+
+    def test_close_statue_is_height_aligned_before_touch(self):
+        mission, _, _, lines, _, _ = run_approach(start=(-1.055, 0.30, -0.093), hold_seconds=22, seconds=32)
+        self.assertTrue(mission.touched, mission.reason)
+        touch_index = next(i for i, line in enumerate(lines) if line["statue_phase"] == TOUCH)
+        approach = [line for line in lines[:touch_index] if line["statue_phase"] == APPROACH]
+        self.assertTrue(any(line["heave_sent_N"] < 0.0 for line in approach))
+        self.assertTrue(all(line["surge_sent_N"] == 0.0 for line in approach))
+        sighting = lines[touch_index]["statue_seen"]
+        self.assertLess(abs(sighting["elevation_deg"]), mission.plan.heave_stop_deg)
+        self.assertFalse(sighting["clipped"])
 
     def test_statue_behind_is_found_by_scanning(self):
         # Over the 200 s default on this slow-turning plant: a statue behind needs --hold-seconds.

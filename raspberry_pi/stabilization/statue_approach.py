@@ -22,7 +22,7 @@ heading and a depth correction. It never uses the sonars. Phases:
                  centre, stop and heave on T3-T5 until it is centred.
     LOST         statue not seen for a moment: hold the heading, then SCAN around that heading, first toward
                  the side it was last seen
-    TOUCH        it fills the frame: a gentle forward push for a few seconds, vision ignored
+    TOUCH        it fills the frame and is centred vertically: a timed forward push
     BACK_OFF     coast with the thrusters off, then a gentle reverse push, then DONE
 
 Turning is a rate loop on the gyro, not a heading target: the vehicle is light in yaw and coasts for seconds
@@ -113,7 +113,7 @@ class ApproachPlan:
     heave_start_deg: float = 10.0  # statue this far above or below the centre: stop and heave
     heave_stop_deg: float = 4.0
     heave_N: float = 0.40  # downward heave (> 3*min_push_N for continuous T3-T5 thrust)
-    heave_up_N: float = 0.65  # stronger upward heave to overcome sinking and reverse_ratio=0.8
+    heave_up_N: float = 0.55  # stronger upward heave to overcome sinking and reverse_ratio=0.8
     # Heave runs T3-T5 alone, so T1 and T2 cannot hold the heading meanwhile: in bursts, with the
     # heading put right between them.
     heave_max_s: float = 2.5
@@ -507,11 +507,6 @@ class StatueApproach:
             if self.mode == SINK:
                 return  # finish the push first; the scan after it turns toward the statue at once
             self._enter(APPROACH, now, f"statue seen at {math.degrees(sighting.bearing):+.0f} deg: approaching")
-        if self.mode == APPROACH:
-            edges = set(sighting.clipped)
-            if (sighting.fill >= plan.touch_fill or {"top", "bottom"} <= edges or {"left", "right"} <= edges):
-                self.heaving_since = None
-                self._enter(TOUCH, now, f"statue fills {sighting.fill:.0%} of the frame: touching")
 
     # Control -----------------------------------------------------------------------------
 
@@ -794,12 +789,39 @@ class StatueApproach:
             self._enter(LOST, now, "statue out of view: holding heading")
             return self._horizontal(now, self._heading_rate(self.goal_yaw), 0.0)
         elevation = s.elevation
+        height_limit = math.radians(plan.heave_stop_deg)
+        edges = set(s.clipped)
+        vertical_edges = edges & {"top", "bottom"}
+        close = s.fill >= plan.touch_fill or {"left", "right"} <= edges
+        align_height = close or bool(vertical_edges)
+        rate_ref = self._heading_rate(self.goal_yaw)
+        if align_height:
+            if not self.seen[-1]:
+                self.heaving_since = None
+                self.surge_pulse.reset()
+                return self._horizontal(now, rate_ref, 0.0)
+            if len(vertical_edges) == 2:
+                # Back up until the camera shows an end of the statue that can guide heave.
+                self.heaving_since = None
+                if self.surge > 0.0:
+                    self.surge_pulse.reset()
+                return self._horizontal(now, rate_ref, -plan.back_N)
+            if not vertical_edges and abs(elevation) < height_limit:
+                self.heaving_since = None
+                self._enter(TOUCH, now, f"statue fills {s.fill:.0%} of the frame and is vertically aligned: touching")
+                return self._horizontal(now, rate_ref, plan.touch_N)
+            # A single clipped edge shows which way to heave even when the visible centre looks aligned.
+            if "top" in vertical_edges:
+                elevation = min(elevation, -height_limit)
+            elif "bottom" in vertical_edges:
+                elevation = max(elevation, height_limit)
+            self.surge_pulse.reset()
         heading_ok = abs(wrap_pi(self.goal_yaw - yaw)) < math.radians(2 * plan.align_deg)
-        if (self.heaving_since is None and abs(elevation) > math.radians(plan.heave_start_deg) and heading_ok
-                and now >= self.heave_rest_until):
+        if (self.heaving_since is None and heading_ok and now >= self.heave_rest_until
+                and (align_height or abs(elevation) > math.radians(plan.heave_start_deg))):
             self.heaving_since = now
         if self.heaving_since is not None:
-            if abs(elevation) < math.radians(plan.heave_stop_deg) or now - self.heaving_since > plan.heave_max_s:
+            if abs(elevation) < height_limit or now - self.heaving_since > plan.heave_max_s:
                 self.heaving_since = None
                 self.heave_rest_until = now + plan.heave_rest_s  # T1 and T2 put the heading right
             else:
@@ -812,10 +834,10 @@ class StatueApproach:
                 return self._vertical(now, math.copysign(mag, elevation))
         error = abs(wrap_pi(self.goal_yaw - yaw))
         surge = 0.0
-        if not self.braking and abs(self.rate) < math.radians(plan.surge_max_rate_dps):
+        if not align_height and not self.braking and abs(self.rate) < math.radians(plan.surge_max_rate_dps):
             surge = plan.surge_N * min(1.0, max(0.0, 2.0 - 2.0 * error / math.radians(plan.align_deg)))
             surge *= 1.0 - 0.3 * min(1.0, s.fill / plan.touch_fill)  # slower as it grows in the frame
-        return self._horizontal(now, self._heading_rate(self.goal_yaw), surge)
+        return self._horizontal(now, rate_ref, surge)
 
     def _idle(self, now):
         self.controlling = False
