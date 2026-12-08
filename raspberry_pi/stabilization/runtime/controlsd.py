@@ -23,7 +23,7 @@ import numpy as np
 
 from .. import params as P
 from ..sequence import Sequence, load_sequence, total_seconds
-from ..statue_approach import ApproachPlan, StatueApproach
+from ..statue_approach import ApproachPlan, BenchGyro, StatueApproach
 from ..tank_edges import EDGE_MAX_FORCE_N, EDGE_SPEED, FEET, LEGS, TankEdges
 from ..allocation import to_pi_order
 from ..calibration.dive import CalibrationDive
@@ -483,7 +483,7 @@ def main(argv=None):
                              "the camera is ready and the countdown starts (countdown and still period "
                              "included); the thrusters stop and the video closes when it is reached")
     parser.add_argument("--hold-seconds", type=float,
-                        help="run length (default 60; statue mode: 300, the navigation time after the camera starts, "
+                        help="run length (default 60; statue mode: 200, the navigation time after the camera starts, "
                              "the start delay and the still period)")
     parser.add_argument("--camera-focal", type=float, default=ApproachPlan.focal_px,
                         help=f"statue mode: camera focal length in pixels at 1280 wide, in water "
@@ -563,7 +563,9 @@ def main(argv=None):
     if args.max_seconds is not None and not (math.isfinite(args.max_seconds) and args.max_seconds > 0):
         parser.error("--max-seconds must be a positive number of seconds")
     if args.hold_seconds is None:
-        args.hold_seconds = 300.0 if args.mode == "statue" else 60.0
+        # Statue: 200 s of navigation, so with the 10 s countdown, 5 s still and 15 s touch and back-off the
+        # whole run from the camera's first frame is under 4 minutes.
+        args.hold_seconds = 200.0 if args.mode == "statue" else 60.0
     if args.mode != "height" and any(v is not None for v in (args.height_kp, args.height_ki, args.height_kd)):
         parser.error("--height-kp, --height-ki and --height-kd need --mode height")
     if args.buoyancy is not None and args.mode not in ("height", "statue"):
@@ -712,8 +714,27 @@ def main(argv=None):
             # starts blind and the video covers it from the countdown on.
             print(f"Waiting for the camera and its model, up to {args.camera_timeout:.0f} s "
                   "(about 45 s the first time after boot)...", flush=True)
-            ok, why = vision.wait_ready(args.camera_timeout, progress=lambda waited: print(
-                f"  still loading the camera, {waited:.0f} s", flush=True))
+            progress = lambda waited: print(f"  still loading the camera, {waited:.0f} s", flush=True)
+            if args.mode == "statue":
+                # Keep the vehicle still on the bench until the camera is ready: the gyro bias is read now.
+                print("Keep the vehicle still out of the water until the camera is ready: "
+                      "measuring the gyro bias.", flush=True)
+                with SMBus(args.bus) as bench_bus:
+                    try:
+                        correct = ImuCorrection(params["imu"])
+                        bench = BenchGyro(FastImu(bench_bus).read_motion, correct.gyro, time.monotonic)
+                        sleep = bench.sample_for
+                    except OSError as error:
+                        print(f"IMU not readable while waiting ({error}); bias from the water instead.",
+                              file=sys.stderr)
+                        bench, sleep = None, time.sleep
+                    ok, why = vision.wait_ready(args.camera_timeout, progress=progress, sleep=sleep)
+                mission.bench_bias = None if bench is None else bench.bias()
+                print("Gyro bias measured on the bench." if mission.bench_bias is not None else
+                      "The vehicle never sat still for 3 s, so the gyro bias will be taken in the water.",
+                      flush=True)
+            else:
+                ok, why = vision.wait_ready(args.camera_timeout, progress=progress)
             if not ok:
                 raise RuntimeError(f"camera not ready: {why}. The motors were not started")
             print("Camera ready: frames with model output are being recorded.", flush=True)

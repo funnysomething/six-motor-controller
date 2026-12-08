@@ -23,7 +23,7 @@ from raspberry_pi.stabilization.runtime import controlsd
 from raspberry_pi.stabilization.runtime.controlsd import Runtime
 from raspberry_pi.stabilization.runtime.hal import MotorOutput
 from raspberry_pi.stabilization.runtime.vision_link import Inbox, Sender, frame_message
-from raspberry_pi.stabilization.statue_approach import (APPROACH, BACK_OFF, SCAN, SINK, TOUCH, ApproachPlan,
+from raspberry_pi.stabilization.statue_approach import (APPROACH, BACK_OFF, LOST, SCAN, SINK, TOUCH, ApproachPlan,
                                                         StatueApproach, pick_statue)
 from raspberry_pi.stabilization.supervisor import ABORT, DONE
 from test.test_runtime import Pin, PlantClock, PlantImu, PlantLink
@@ -90,7 +90,7 @@ class StatueCamera:
     """Pinhole camera on the plant, looking along body X; delivers frames late, like the real one."""
 
     def __init__(self, plant, clock, statue, size=(0.18, 0.25), focal=1283.0, fps=15.0, latency_s=0.12,
-                 offset=(0.2, 0.0, 0.0), stop_at=None, start_at=0.0):
+                 offset=(0.2, 0.0, 0.0), stop_at=None, start_at=0.0, resume_at=None):
         self.plant, self.clock = plant, clock
         self.statue = None if statue is None else np.asarray(statue, float)
         self.size, self.focal, self.period, self.latency = size, focal, 1.0 / fps, latency_s
@@ -98,6 +98,7 @@ class StatueCamera:
         self.next_frame = clock.now + start_at  # the network loading after boot
         self.queue = []
         self.stop_at = None if stop_at is None else clock.now + stop_at  # seconds after the start
+        self.resume_at = math.inf if resume_at is None else clock.now + resume_at
         self.closest_m = math.inf
 
     def camera_position(self):
@@ -123,7 +124,7 @@ class StatueCamera:
     def poll(self):
         now = self.clock.now
         while self.next_frame <= now:
-            if self.stop_at is None or self.next_frame < self.stop_at:
+            if self.stop_at is None or self.next_frame < self.stop_at or self.next_frame >= self.resume_at:
                 self.queue.append((self.next_frame + self.latency, self.frame(self.next_frame)))
             self.next_frame += self.period
         ready = [m for at, m in self.queue if at <= now]
@@ -131,8 +132,13 @@ class StatueCamera:
         return ready
 
 
+# Like the tank on 2026-12-07 and 12-08: light, barely damped yaw, a noisy gyro and a steady drift.
+TANK = dict(plant_hydro=dict(i_eff=[0.029, 0.070, 0.04], ang_drag_lin=[0.08, 0.12, 0.02],
+                                  ang_drag_quad=[0.10, 0.18, 0.02]), gyro_noise=0.01, yaw_drift_Nm=0.002)
+
+
 def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0.125), seconds=500,
-                 hold_seconds=300.0, plant_hydro=None, **camera):
+                 hold_seconds=300.0, plant_hydro=None, gyro_noise=0.002, yaw_drift_Nm=0.0, bench=True, **camera):
     """The mission through controlsd's Runtime and the plant. Returns (mission, camera, plant, log lines)."""
     wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
     params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
@@ -145,11 +151,16 @@ def run_approach(start=(-1.6, 0.45, -0.45), yaw_deg=0.0, statue=(-0.45, 0.30, -0
                               hold_seconds=hold_seconds, start_delay=1.0, push_down=0.0, push_up=0.0, still_seconds=2.0,
                               buoyancy=None, camera_focal=ApproachPlan.focal_px, vision_inbox=cam)
     mission = controlsd.build_mission(params, args)
+    if bench:  # controlsd reads the bias on the bench while the camera loads
+        mission.bench_bias = plant.gyro_bias.copy()
     pins = [Pin() for _ in range(6)]
     link = PlantLink(plant, params, pins, clock)
     output = MotorOutput(link, pins, clock=clock)
     log = io.StringIO()
-    runtime = Runtime(params, PlantImu(plant), output, mission, clock=clock, sleep=clock.sleep, log=log)
+    imu = PlantImu(plant)
+    imu.read_motion = lambda: plant.imu(gyro_noise=gyro_noise)
+    plant.external_torque_b = np.array([0.0, 0.0, yaw_drift_Nm])  # a steady push that turns it, like the tank
+    runtime = Runtime(params, imu, output, mission, clock=clock, sleep=clock.sleep, log=log)
     runtime.handle_command("arm", clock.now)
     active = []
     original = plant.set_percents
@@ -193,19 +204,28 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertLess(cam.closest_m, 0.08)
         self.assertLessEqual(most, 3)
 
+    def test_looks_ahead_first_then_sweeps_both_ways(self):
+        mission, _, _, lines, _, _ = run_approach(statue=None, hold_seconds=150, seconds=250, **TANK)
+        scan = [line for line in lines if line["statue_phase"] == SCAN]
+        self.assertEqual(scan[0]["scan_stage"], "look")
+        self.assertTrue(all(line["surge_N"] == 0 for line in scan))
+        offsets = [line["scan_offset_deg"] for line in scan]
+        self.assertGreater(max(offsets), 43)  # to starboard first
+        self.assertLess(min(offsets), -43)  # then to port
+        self.assertGreater(max(offsets), 118)  # then wider
+        first_port = next(i for i, o in enumerate(offsets) if o < -10)
+        self.assertGreater(max(offsets[:first_port]), 43)
+        self.assertLess(max(offsets[:first_port]), 55)
+
     def test_slow_turns_on_a_light_barely_damped_vehicle(self):
         # Like the vehicle on 2026-12-07: half the yaw inertia and almost no yaw drag, so it coasts.
-        light = dict(i_eff=[0.029, 0.070, 0.04], ang_drag_lin=[0.08, 0.12, 0.02], ang_drag_quad=[0.10, 0.18, 0.02])
-        mission, cam, _, lines, most, _ = run_approach(yaw_deg=180.0, plant_hydro=light)
+        mission, cam, _, lines, most, _ = run_approach(yaw_deg=60.0, **TANK)
         self.assertTrue(mission.touched, mission.reason)
         moving = [line for line in lines if line["statue_phase"] in (SCAN, APPROACH, TOUCH, BACK_OFF)]
-        self.assertLess(max(abs(line["yaw_rate_dps"]) for line in moving), 5.0)  # 30-77 deg/s in the tank
-        looks = [line for line in moving if line["scan_stage"] == "look"]
-        self.assertTrue(looks)
-        self.assertLess(max(abs(line["yaw_rate_dps"]) for line in looks), 1.5)  # still while the camera looks
+        self.assertLess(max(abs(line["yaw_rate_dps"]) for line in moving), 8.0)  # 30-77 deg/s in the tank
         for before, after in zip(moving, moving[1:]):
             if before["yaw_rate_dps"] * after["yaw_rate_dps"] < 0:  # never reverses while turning
-                self.assertLess(abs(before["yaw_rate_dps"]), 1.0)
+                self.assertLess(abs(before["yaw_rate_dps"]), 2.0)
         self.assertLessEqual(most, 3)
 
     def test_turning_the_other_way_brakes_first(self):
@@ -223,12 +243,33 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertFalse(mission.braking)
         self.assertLess(mission.rate_ref, 0)
 
-    def test_spinning_stops_the_run(self):
-        from raspberry_pi.stabilization.control import Stabilizer
-        mission = StatueApproach(Stabilizer(P.make_params()), None)
-        mission.stab.gyro = np.array([0.0, 0.0, math.radians(20)])
-        self.assertIsNone(mission._measure_rate(0.0))
-        self.assertIn("turning at +20 deg/s", mission._measure_rate(2.1))
+    def test_drift_while_settling_does_not_stop_the_scan(self):
+        # On 2026-12-08 it turned a little and then sat still: the bias taken in the water held the drift,
+        # so the gyro read a turn the vehicle was not making. The bias now comes from the bench.
+        mission, _, _, lines, _, _ = run_approach(yaw_deg=-70.0, **TANK)
+        self.assertTrue(mission.touched, mission.reason)
+        self.assertEqual(lines[-1]["gyro_bias_source"], "bench")
+        mission, _, _, lines, _, _ = run_approach(yaw_deg=-70.0, bench=False, hold_seconds=30, seconds=60, **TANK)
+        self.assertEqual(lines[-1]["gyro_bias_source"], "water")
+
+    def test_bench_gyro_takes_the_latest_still_window(self):
+        from raspberry_pi.stabilization.statue_approach import BenchGyro
+        rng = np.random.default_rng(1)
+        clock = [0.0]
+        samples = []
+
+        def read_motion():
+            clock[0] += 0.01
+            handled = clock[0] < 2.0
+            gyro = np.array([0.01, -0.02, 0.03]) + rng.normal(0, 0.1 if handled else 0.002, 3)
+            samples.append(handled)
+            return gyro, [0, 0, 1]
+
+        bench = BenchGyro(read_motion, lambda g: -np.asarray(g), lambda: clock[0], sleep=lambda s: None)
+        bench.sample_for(2.5)
+        self.assertIsNone(bench.bias())  # handled, then too short still
+        bench.sample_for(4.0)
+        np.testing.assert_allclose(bench.bias(), [-0.01, 0.02, -0.03], atol=0.001)  # through the correction
 
     def test_camera_focal_off_by_a_third_still_touches(self):
         # The focal length in water is an estimate: steering must not depend on it being right.
@@ -236,20 +277,27 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertTrue(mission.touched, mission.reason)
         self.assertLess(cam.closest_m, 0.08)
 
-    def test_no_statue_scans_sinks_and_gives_up(self):
-        mission, _, plant, lines, most, _ = run_approach(statue=None, hold_seconds=900, seconds=1000)
+    def test_no_statue_keeps_sweeping_until_the_time_limit(self):
+        mission, _, plant, lines, most, _ = run_approach(statue=None, hold_seconds=600, seconds=700)
         self.assertEqual(mission.mode, DONE)
-        self.assertIn("not found", mission.reason)
-        self.assertEqual(mission.scans_done, 3)
+        self.assertIn("time limit 600 s", mission.reason)
+        self.assertGreaterEqual(mission.sweeps_done, 1)
         self.assertIn(SINK, self.phases(lines))
+        after = [line["scan_offset_deg"] for line in lines if line["sweeps_done"] == 1 and line["statue_phase"] == SCAN]
+        self.assertGreater(max(after), 30)  # the next set sweeps back across the front, not on round the back
         self.assertEqual(lines[-1]["thrusters_pct"], [0.0] * 6)
         self.assertLessEqual(most, 3)
 
-    def test_camera_stopping_stops_the_thrusters(self):
-        mission, _, _, lines, _, _ = run_approach(yaw_deg=180.0, stop_at=25.0)
-        self.assertEqual(mission.mode, ABORT)
-        self.assertIn("camera messages stopped", mission.reason)
-        self.assertEqual(lines[-1]["thrusters_pct"], [0.0] * 6)
+    def test_camera_gap_pauses_and_the_run_carries_on(self):
+        mission, _, _, lines, _, _ = run_approach(yaw_deg=60.0, stop_at=12.0, resume_at=30.0)
+        self.assertTrue(mission.touched, mission.reason)
+        paused = [line for line in lines if line["paused"] == "no camera frames"]
+        self.assertTrue(paused)
+        self.assertTrue(all(line["statue_phase"] in (SCAN, APPROACH, LOST) for line in paused))
+        self.assertTrue(all(line["surge_N"] == 0 for line in paused))
+        mission, _, _, lines, _, _ = run_approach(yaw_deg=60.0, stop_at=12.0, hold_seconds=40, seconds=80)
+        self.assertEqual(mission.mode, DONE)  # never ABORT: the time limit ends it
+        self.assertIn("time limit", mission.reason)
 
     def test_countdown_waits_for_the_camera_and_the_limit_is_navigation_time(self):
         mission, _, _, lines, _, _ = run_approach(statue=None, start_at=40.0, hold_seconds=20.0, seconds=120)
@@ -265,8 +313,8 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertFalse(any(line["camera_recording"] for line in lines if line["t"] < first["START_DELAY"]))
         self.assertAlmostEqual(first[DONE] - first[SCAN], 20.0, delta=0.1)
 
-    def test_waits_for_the_camera_then_gives_up(self):
-        plan = ApproachPlan(start_delay_s=0.0, still_s=0.1, vision_wait_s=1.0)
+    def test_waits_for_the_camera_as_long_as_it_takes(self):
+        plan = ApproachPlan(start_delay_s=0.0, still_s=0.1)
         params = P.make_params()
         from raspberry_pi.stabilization.control import Stabilizer
         from raspberry_pi.stabilization.supervisor import Health
@@ -277,11 +325,10 @@ class ClosedLoopTest(unittest.TestCase):
 
         mission = StatueApproach(Stabilizer(params), Silent(), plan)
         mission.arm(0.0)
-        for i in range(200):
+        for i in range(20000):
             out = mission.step(i * 0.02, Health())
             self.assertEqual(out, [0.0] * 6)
-        self.assertEqual(mission.mode, ABORT)
-        self.assertIn("no camera frame", mission.reason)
+        self.assertEqual(mission.mode, "WAIT_VISION")
 
 
 class FollowTest(unittest.TestCase):
