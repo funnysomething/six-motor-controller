@@ -515,7 +515,8 @@ class SonarImuHeightHold(HeightHold):
     When readings come back after IMU_ONLY_S, the estimate restarts at the
     sonar height and the target eases back to the goal.
 
-    The goal is --hold-height, or without it the height of the first reading.
+    The goal is --hold-height, or without it the height of the first reading,
+    but never under MIN_TARGET_M. The estimate never goes below the floor.
     Neutral buoyancy is assumed: the buoyancy push starts at 0 N (or
     --buoyancy) and the integral that learns it stays within MAX_BUOYANCY_N.
 
@@ -535,6 +536,7 @@ class SonarImuHeightHold(HeightHold):
     MAX_GATE_M = 1.0
     HISTORY_S = 1.5
     MAX_BUOYANCY_N = 0.3   # neutral: the learned push is capped at this
+    MIN_TARGET_M = 0.15    # the target never goes nearer the floor than this
 
     def __init__(self, *args, hold_start=False, **kwargs):
         kwargs.setdefault("buoyancy_N", 0.0)
@@ -600,6 +602,10 @@ class SonarImuHeightHold(HeightHold):
             accel -= self.velocity_m_s / self.VELOCITY_LEAK_S
         self.velocity_m_s += accel * dt
         self.height_m += self.velocity_m_s * dt
+        if self.height_m < 0.0:
+            # It cannot be below the floor: the IMU has drifted, so stop there.
+            self.height_m = 0.0
+            self.velocity_m_s = max(0.0, self.velocity_m_s)
         self.history.append((now, self.height_m))
         while self.history and self.history[0][0] < now - self.HISTORY_S:
             self.history.pop(0)
@@ -619,7 +625,7 @@ class SonarImuHeightHold(HeightHold):
             self.counts["restarts"] += 1
         if restart or self.target_m is None:
             # Start the target here and ease it to the goal, so a restart does not jump the push.
-            self.target_m = height
+            self.target_m = max(self.MIN_TARGET_M, height)
 
     def _read_height(self, now):
         self._predict(now)
@@ -684,7 +690,7 @@ class SonarImuHeightHold(HeightHold):
             self.push_N = self.pid.integral
             return np.array([0, 0, -self.push_N, 0, 0, 0])
         if self.target_m is None:
-            self.target_m = self.height_m
+            self.target_m = max(self.MIN_TARGET_M, self.height_m)
         if not self.hold_start:
             step = self.stab.params["control"]["max_speed_m_s"] * dt
             self.target_m += max(-step, min(step, self.goal_m - self.target_m))

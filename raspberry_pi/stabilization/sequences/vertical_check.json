@@ -1,0 +1,68 @@
+{
+  "name": "vertical_check",
+  "start_delay_s": 10,
+  "still_s": 3,
+  "max_percent": 50,
+  "about": "Hold the vehicle level just under the surface. Runs T3, then T4, then T5 alone at 30% lift for 2 s each with 3 s off between, then all three together for 2 s. Every one should blow water down and push the vehicle up into your hands. One that blows water up is reversed: flip its sign in motor.polarity. About 25 s after the 10 s countdown.",
+  "steps": [
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "thrusters off"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T3": 30
+      },
+      "label": "T3 alone at 30% lift: it should blow water down and push the vehicle up"
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "thrusters off"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T4": 30
+      },
+      "label": "T4 alone at 30% lift: it should blow water down and push the vehicle up"
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "thrusters off"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T5": 30
+      },
+      "label": "T5 alone at 30% lift: it should blow water down and push the vehicle up"
+    },
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "thrusters off"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "pct": {
+        "T3": 30,
+        "T4": 30,
+        "T5": 30
+      },
+      "label": "T3, T4 and T5 together at 30% lift: the vehicle should push straight up, no tilt"
+    },
+    {
+      "type": "still",
+      "seconds": 2,
+      "label": "thrusters off"
+    }
+  ]
+}
