@@ -224,6 +224,48 @@ def pulse_report(rows, step):
                 per_pct=[s / float(percent) for s in slopes] if percent else None)
 
 
+# Turn pushes: gyro axis (roll, pitch, yaw) and the sign it should turn. Body axes are
+# x forward, y starboard, z down: positive roll puts starboard down, positive pitch
+# raises the nose, positive yaw turns the nose to starboard.
+TURN_EXPECT = {"roll_starboard": (0, +1), "roll_port": (0, -1), "pitch_up": (1, +1),
+               "pitch_down": (1, -1), "yaw_right": (2, +1), "yaw_left": (2, -1)}
+TURN_MIN_DPS = 3.0  # a turn rate change smaller than this does not show the push worked
+
+
+def turn_report(rows, steps, say):
+    """For each turn push, the change in turn rate on its axis and whether it went the right way."""
+    t, _, gyro, _ = arrays(rows)
+    step_of = np.array([-1 if row.get("step") is None else row["step"] for row in rows])
+    lines = []
+    for index, step in enumerate(steps):
+        move = step.get("id")
+        if move not in TURN_EXPECT or not (step_of == index).any():
+            continue
+        axis, sign = TURN_EXPECT[move]
+        start = t[step_of == index][0]
+        end = start + float(step["seconds"])
+        before = (t >= start - 1.0) & (t < start)
+        during = (t >= start + 0.5 * (end - start)) & (t < end + 0.5)
+        rate = gyro[:, axis]
+        if not before.any() or not during.any():
+            lines.append(f"  {move:<15} not enough log")
+            continue
+        change = float(np.nanmean(rate[during]) - np.nanmean(rate[before]))
+        if abs(change) < TURN_MIN_DPS:
+            verdict = "too small to tell"
+        else:
+            verdict = "right way" if change * sign > 0 else "WRONG WAY"
+        lines.append(f"  {move:<15} {('roll', 'pitch', 'yaw')[axis]} rate {change:+6.1f} deg/s: {verdict}")
+    if lines:
+        say("\nTurn pushes: change in turn rate from before the push to its second half")
+        for line in lines:
+            say(line)
+        if any("WRONG" in line for line in lines):
+            say("A push that turned the wrong way means a thruster's polarity or position in the "
+                "parameters is wrong, or the IMU axes are mapped wrong. Spin that thruster alone with "
+                "motor_control.py and check before a closed-loop run.")
+
+
 def pulse_table(pulses):
     """Per thruster: mean deg/s^2 per percent, positive and negative pulses apart."""
     table = {}
@@ -516,6 +558,7 @@ def report(rows, sequence, out=sys.stdout):
                 say(f"T4 rolls it {t4 / t3:.2f} times as hard as T3 per percent. "
                     f"A T4 thrust factor near {min(2.0, max(0.2, t4 / t3)):.2f} would match them.")
     sonar = sonar_report(rows, steps, say)
+    turn_report(rows, steps, say)
     return dict(stills=stills, tilts=tilts, pulses=pulses, table=table, sonar=sonar)
 
 

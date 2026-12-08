@@ -50,7 +50,8 @@ DEFAULTS = {
         "heading_zero_rad": 0.0,
         # ESP32 sensor number (Ultrasonic 1-3 in the motor GUI) for the front,
         # left and down sonar. Depends on which UART each sensor is wired to.
-        "esp32_sensor": [1, 2, 3],
+        # 2026-12-07 tank runs: S2 faces down, S3 faces a side, S1 never replied.
+        "esp32_sensor": [1, 3, 2],
         "verified": False,
     },
     "thrusters": copy.deepcopy(DEFAULT_THRUSTERS),

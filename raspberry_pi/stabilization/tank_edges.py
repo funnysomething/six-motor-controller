@@ -14,7 +14,7 @@ the run with the vehicle pointing at the front wall.
 
 Legs, in order (--legs changes the order or leaves one out):
   ACQUIRE   hold level and heading, thrusters on attitude only, until each
-            sonar has a fix (or ACQUIRE_S passes)
+            sonar the legs need has a fix (or ACQUIRE_S passes)
   DOWN      lower the target to `floor` metres from the down sonar to the floor
   FORWARD   move the target to `front` metres from the front sonar to the wall
   LEFT      move the target to `left` metres from the left sonar to the wall
@@ -55,8 +55,8 @@ LEGS = ("down", "forward", "left")
 AXIS = {"forward": 0, "left": 1, "down": 2}
 SENSOR_OF_AXIS = {0: SONAR_FRONT, 1: SONAR_LEFT, 2: SONAR_DOWN}
 STILL_GYRO_STD = 0.035  # rad/s
-MAX_SETTLE_S = 30.0
-ACQUIRE_S = 15.0
+MAX_SETTLE_S = 10.0  # floating at the surface it bobs and never passes STILL_GYRO_STD
+ACQUIRE_S = 3.0  # most it waits for a sonar the legs need
 ARRIVE_M = 0.05
 ARRIVE_SPEED = 0.015
 EDGE_SPEED = 0.05  # m/s, about 2 inches a second
@@ -198,7 +198,7 @@ class TankEdges:
         stab.cancel_buoyancy_force = False
         stab.buoyancy_feedforward = False   # balanced: no buoyancy torque to feed forward
         stab.target = Target(position=np.zeros(3), yaw=0.0, hold_yaw=True, position_axes=(False, False, False))
-        note = " (still moving after 30 s; bias taken anyway)" if moving else ""
+        note = f" (still moving after {MAX_SETTLE_S:g} s; bias taken anyway)" if moving else ""
         self._start_leg("acquire", now, "holding level and heading until each sonar has a fix" + note)
 
     # Legs ----------------------------------------------------------------------
@@ -276,7 +276,8 @@ class TankEdges:
         # Each leg sets the speed of the one axis whose target is moving.
         target.velocity = np.zeros(3)
         if leg == "acquire":
-            if all(pos.initialized) or now - self.leg_since > ACQUIRE_S:
+            needed = {AXIS[leg] for leg in self.legs} | {2}   # down is needed to surface
+            if all(pos.initialized[a] for a in needed) or now - self.leg_since > ACQUIRE_S:
                 self.start_position = pos.position.copy()
                 for axis in range(3):
                     self._hold(axis)

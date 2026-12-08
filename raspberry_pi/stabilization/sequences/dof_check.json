@@ -1,0 +1,206 @@
+{
+  "name": "dof_check",
+  "start_delay_s": 10,
+  "still_s": 5,
+  "max_percent": 80,
+  "kick_lead_s": 0.6,
+  "about": "Moves the vehicle along and about every axis the thrusters reach, each as an equal and opposite pair with 4 s to coast after each push, so it ends near where it started. Heave: level hold on T3-T5 and 0.3 N down, then up, 4 s each. Surge: T1 and T2 0.15 N each forward, then back, 3 s. Sway: T6 0.2 N starboard, then port, 3 s. Yaw: T1 back and T2 forward 0.1 N for nose right, then the reverse, 2 s. Pitch: T3 and T4 up 0.1 N with T5 down 0.2 N for nose up, then the reverse, 1 s. Roll: T4 up and T3 down 0.15 N for starboard down, then the reverse, 1 s. No push gives net lift except the heave pair. Ends with a 6 s push up to the surface. At most 3 thrusters at once. About 1 minute 30 s after the 10 s countdown and up to 10 s of settling.",
+  "steps": [
+    {
+      "type": "still",
+      "seconds": 3,
+      "label": "baseline at the surface, thrusters off"
+    },
+    {
+      "type": "heave",
+      "seconds": 4,
+      "lift_N": -0.3,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "id": "down",
+      "label": "heave: level and push down 0.3 N"
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after down push"
+    },
+    {
+      "type": "heave",
+      "seconds": 4,
+      "lift_N": 0.3,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "id": "up",
+      "label": "heave: level and push up 0.3 N"
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after up push"
+    },
+    {
+      "type": "manual",
+      "seconds": 3,
+      "id": "forward",
+      "label": "surge: forward",
+      "N": {
+        "T1": 0.15,
+        "T2": 0.15
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after forward"
+    },
+    {
+      "type": "manual",
+      "seconds": 3,
+      "id": "back",
+      "label": "surge: back",
+      "N": {
+        "T1": -0.15,
+        "T2": -0.15
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after back"
+    },
+    {
+      "type": "manual",
+      "seconds": 3,
+      "id": "starboard",
+      "label": "sway: starboard",
+      "N": {
+        "T6": 0.2
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after starboard"
+    },
+    {
+      "type": "manual",
+      "seconds": 3,
+      "id": "port",
+      "label": "sway: port",
+      "N": {
+        "T6": -0.2
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after port"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "id": "yaw_right",
+      "label": "yaw: yaw right",
+      "N": {
+        "T1": -0.1,
+        "T2": 0.1
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after yaw right"
+    },
+    {
+      "type": "manual",
+      "seconds": 2,
+      "id": "yaw_left",
+      "label": "yaw: yaw left",
+      "N": {
+        "T1": 0.1,
+        "T2": -0.1
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after yaw left"
+    },
+    {
+      "type": "manual",
+      "seconds": 1,
+      "id": "pitch_up",
+      "label": "pitch: pitch up",
+      "N": {
+        "T3": 0.1,
+        "T4": 0.1,
+        "T5": -0.2
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after pitch up"
+    },
+    {
+      "type": "manual",
+      "seconds": 1,
+      "id": "pitch_down",
+      "label": "pitch: pitch down",
+      "N": {
+        "T3": -0.1,
+        "T4": -0.1,
+        "T5": 0.2
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after pitch down"
+    },
+    {
+      "type": "manual",
+      "seconds": 1,
+      "id": "roll_starboard",
+      "label": "roll: roll starboard",
+      "N": {
+        "T3": -0.15,
+        "T4": 0.15
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after roll starboard"
+    },
+    {
+      "type": "manual",
+      "seconds": 1,
+      "id": "roll_port",
+      "label": "roll: roll port",
+      "N": {
+        "T3": 0.15,
+        "T4": -0.15
+      }
+    },
+    {
+      "type": "still",
+      "seconds": 4,
+      "label": "coast after roll port"
+    },
+    {
+      "type": "heave",
+      "seconds": 6,
+      "lift_N": 0.2,
+      "bandwidth": 2.5,
+      "tilt_clip_deg": 19,
+      "label": "level and push up 0.2 N back to the surface"
+    },
+    {
+      "type": "still",
+      "seconds": 5,
+      "label": "thrusters off"
+    }
+  ]
+}

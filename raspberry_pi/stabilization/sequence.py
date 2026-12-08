@@ -66,7 +66,8 @@ from .supervisor import ABORT, DISARMED, DONE, START_DELAY, SURFACE_CAL, VERTICA
 
 STEP_TYPES = ("still", "tilt", "manual", "heave")
 STILL_GYRO_STD = 0.035  # rad/s, as the bench test: floating still passes, being handled does not
-MAX_SETTLE_S = 30.0  # after this the bias is taken anyway, with a note in the log
+MAX_SETTLE_S = 10.0  # after this the bias is taken anyway, with a note in the log. Floating at
+# the surface the vehicle bobs at 3-4 deg/s and never passes STILL_GYRO_STD (2026-12-07 log).
 THRUSTER_KEYS = {f"T{i + 1}": i for i in range(6)}
 
 
@@ -213,7 +214,7 @@ class Sequence:
         if len(self.gyro_samples) > 10:
             self.stab.attitude.bias = np.mean(self.gyro_samples, axis=0)
             self.stab.attitude.initialize(np.mean(self.accel_samples, axis=0), self.stab.attitude.yaw)
-        note = " (still moving after 30 s; bias taken anyway)" if moving else ""
+        note = f" (still moving after {MAX_SETTLE_S:g} s; bias taken anyway)" if moving else ""
         self.reason = "settled" + note
         self._start_step(0, now)
 

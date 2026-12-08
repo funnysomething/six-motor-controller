@@ -3,11 +3,11 @@
   "start_delay_s": 10,
   "still_s": 5,
   "max_percent": 80,
-  "about": "Finds which ESP32 sonar faces the floor. Starts at the surface, logs 10 s with thrusters off, then three times holds level on T3, T4 and T5 while pushing down 0.3 N for 4 s, coasts 3 s, pushes up 0.3 N for 4 s and coasts 3 s. Each push moves the vehicle roughly 20 to 30 cm. The down sonar's range shortens on every down push and lengthens on every up push; the side and front sonars barely change. It ends with a 6 s push up to the surface. About 1 minute 10 s after the 10 s countdown.",
+  "about": "Finds which ESP32 sonar faces the floor. Starts at the surface, logs 3 s with thrusters off, then three times holds level on T3, T4 and T5 while pushing down 0.3 N for 4 s, coasts 3 s, pushes up 0.3 N for 4 s and coasts 3 s. The down sonar's range shortens on every down push and lengthens on every up push; the side and front sonars barely change. It ends with a 6 s push up to the surface. About 1 minute after the 10 s countdown and up to 10 s of settling. On 2026-12-07 it named S2.",
   "steps": [
     {
       "type": "still",
-      "seconds": 10,
+      "seconds": 3,
       "label": "sonar baseline at the surface, thrusters off"
     },
     {
