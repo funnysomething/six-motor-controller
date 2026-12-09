@@ -104,7 +104,8 @@ class Session:
                 outline = cv2.approxPolyDP(polygon.astype(np.int32)[:, None], 2, True)[:, 0]
                 if len(outline) >= 3:
                     statues.append(dict(polygon=outline.tolist(), reflection=dict(real=False, reflection=True).get(kind)))
-        return dict(statues=statues, hoops=[], erase=[], ignore=[], focal=DEFAULT_FOCAL * image.shape[1] / 1280, reviewed=False)
+        return dict(statues=statues, hoops=[], erase=[], ignore=[], regions=[], focal=DEFAULT_FOCAL * image.shape[1] / 1280,
+                    reviewed=False)
 
     def fit(self, data):
         index = self.index(data['index'])
@@ -134,7 +135,10 @@ class Session:
                                  reflection=decided(h['reflection']), near=polygon(h['near'], 0), far=polygon(h['far'], 0))
                             for h in data['hoops']],
                      erase=[polygon(p, 3) for p in data['erase']],
-                     ignore=[polygon(p, 3) for p in data.get('ignore', [])])
+                     ignore=[polygon(p, 3) for p in data.get('ignore', [])],
+                     # Hand-drawn hoop regions, for hoops too close to fit a cylinder to both rims.
+                     regions=[dict(name=region_name(r['name']), polygon=polygon(r['polygon'], 3), reflection=decided(r['reflection']))
+                              for r in data.get('regions', [])])
         if any(len(h['center']) != 3 for h in label['hoops']):
             raise ValueError('Bad hoop center')
         path = self.path(index)
@@ -152,6 +156,12 @@ def number(value, low, high):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
         raise ValueError('Number out of range')
     return float(value)
+
+
+def region_name(value):
+    if value not in CLASSES[1:]:
+        raise ValueError('Bad hoop region')
+    return value
 
 
 def decided(value):
@@ -206,6 +216,7 @@ def handler(session, page, port):
                     i = index()
                     label = session.load(i) or session.propose(i)
                     label.setdefault('ignore', [])  # labels saved by earlier versions
+                    label.setdefault('regions', [])
                     h, w = session.image(i).shape[:2]
                     camera = Camera(label['focal'], label['focal'], w / 2, h / 2, (w, h))
                     for hoop in label['hoops']:

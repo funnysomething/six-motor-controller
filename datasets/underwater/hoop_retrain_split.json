@@ -1,0 +1,24 @@
+{
+  "note": "Whole recordings per split. val must hold labelled statues and hoops: seg_gate.py compares Testudo on it.",
+  "train": [
+    "datasets/underwater/practice",
+    "datasets/underwater/logs/hoop-20261208-173846",
+    "datasets/underwater/logs/seq-dof_check-20261208-151108",
+    "datasets/underwater/logs/statue-20261208-143955",
+    "datasets/underwater/logs/statue-20261208-144346",
+    "datasets/underwater/logs/statue-20261208-144947",
+    "datasets/underwater/logs/statue-20261208-145936",
+    "datasets/underwater/logs/statue-20261208-150536",
+    "datasets/underwater/logs/statue-20261208-153628",
+    "datasets/underwater/logs/statue-20261208-154547",
+    "datasets/underwater/logs/statue-20261208-160637",
+    "datasets/underwater/logs/statue-20261208-163144",
+    "datasets/underwater/logs/statue-20261208-170301",
+    "datasets/underwater/logs/statue-20261208-171917"
+  ],
+  "val": [
+    "datasets/underwater/logs/hoop-20261208-173510",
+    "datasets/underwater/logs/statue-20261208-155052",
+    "datasets/underwater/logs/statue-20261208-163512"
+  ]
+}

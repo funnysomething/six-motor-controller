@@ -389,7 +389,8 @@ def start_vision(args):
     inbox = getattr(args, "vision_inbox", None)
     return VisionRecorder(stem, hoop=not args.vision_no_hoop, publish=inbox.path if inbox else None,
                           phase_file=getattr(args, "phase_file", None),
-                          focal=args.camera_focal if args.mode == "hoop" else None).start()
+                          focal=args.camera_focal if args.mode == "hoop" else None,
+                          raw=args.vision_raw).start()
 
 
 def detach(argv, args):
@@ -578,6 +579,9 @@ def main(argv=None):
     parser.add_argument("--camera-timeout", type=float, default=300.0,
                         help="seconds to wait for the camera and its model before giving up without starting "
                              "the motors (default 300)")
+    parser.add_argument("--vision-raw", action="store_true",
+                        help="also save <log>-vision-raw.mp4, the camera image with no overlays, for labelling "
+                             "training frames (more Pi CPU: a lower vision frame rate)")
     parser.add_argument("--vision-no-hoop", action="store_true",
                         help="record statues only, without the hoop tracker (less Pi CPU)")
     parser.add_argument("--hoop-pass-speed", type=float, default=HoopPlan.pass_speed_m_s,

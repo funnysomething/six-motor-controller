@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><title>Frame labelling</title>
 <style>
-:root{--bg:#15191c;--panel:#1f2529;--text:#e8ecee;--dim:#9aa5ab;--near:#3ddc84;--far:#ff5fd2;--statue:#ffb454;--erase:#6fb7ff;--ignore:#c9d0d4}
+:root{--bg:#15191c;--panel:#1f2529;--text:#e8ecee;--dim:#9aa5ab;--near:#3ddc84;--far:#ff5fd2;--statue:#ffb454;--erase:#6fb7ff;--ignore:#c9d0d4;--hoop_inside:#3ddc84;--hoop_outside:#e06ce0;--hoop_opening:#ffc800}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui;display:flex;height:100vh;overflow:hidden}
 #stage{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;padding:12px}canvas{max-width:100%;max-height:100%;cursor:crosshair}
 aside{width:290px;background:var(--panel);padding:16px;overflow:auto;display:flex;flex-direction:column;gap:14px}
@@ -18,17 +18,21 @@ kbd{color:var(--dim);font:12px ui-monospace,monospace}#msg{min-height:40px;color
  <div><h2>Click to add</h2><div class="modes">
   <button data-m="near" style="color:var(--near)">Near rim <kbd>1</kbd></button><button data-m="far" style="color:var(--far)">Far rim <kbd>2</kbd></button>
   <button data-m="statue" style="color:var(--statue)">Statue outline <kbd>3</kbd></button><button data-m="erase" style="color:var(--erase)">In front of hoop <kbd>4</kbd></button>
-  <button data-m="ignore" style="color:var(--ignore)">Ignore area <kbd>5</kbd></button></div></div>
+  <button data-m="ignore" style="color:var(--ignore)">Ignore area <kbd>5</kbd></button></div>
+  <h2 style="margin-top:10px">Hoop too close to fit: outline regions</h2><div class="modes">
+  <button data-m="hoop_inside" style="color:var(--hoop_inside)">Inner band <kbd>6</kbd></button><button data-m="hoop_outside" style="color:var(--hoop_outside)">Outer band <kbd>7</kbd></button>
+  <button data-m="hoop_opening" style="color:var(--hoop_opening)">Opening <kbd>8</kbd></button></div></div>
  <div class="row"><button id="undo">Undo point <kbd>Z</kbd></button><button id="finish">Fit / close <kbd>Enter</kbd></button></div>
  <label><input type="checkbox" id="snap" checked> Snap fit to image edges</label>
  <div id="msg" role="status"></div>
  <div><h2>Objects in this frame</h2><div id="items"></div></div>
  <div class="row"><button id="save">Save as reviewed <kbd>Space</kbd></button><button id="skip">Skip frame <kbd>X</kbd></button></div>
- <div class="dim">Near rim is the edge closer to the camera. Click 5 or more points on it, 3 or more on the far rim, spread out. Leave a frame with nothing in it empty and save it: that is a reviewed negative. If a hoop is too close to fit, skip the frame, or outline it as an ignored area to keep the statue.</div>
+ <div class="dim">Near rim is the edge closer to the camera. Click 5 or more points on it, 3 or more on the far rim, spread out. Leave a frame with nothing in it empty and save it: that is a reviewed negative. If a hoop is too close for both rims (one rim off-screen, or only the band in view), outline what you see instead: the inner band surface (6), the outer band surface (7) and the opening you can see through (8). Use either a rim fit or outlines for one hoop, never both. Skip a frame only when you cannot tell where the hoop is.</div>
 </aside>
 <script>
 const $=s=>document.querySelector(s),c=$('#c'),g=c.getContext('2d');
 let S,i=0,img=new Image(),L,mode='near',draft={near:[],far:[],poly:[]},dirty=false;
+const REGIONS=['hoop_inside','hoop_outside','hoop_opening'],NAMES={hoop_inside:'Inner band',hoop_outside:'Outer band',hoop_opening:'Opening'};
 const post=async(u,d)=>{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});const j=await r.json();if(!r.ok)throw Error(j.error);return j};
 const say=(t,ok)=>{$('#msg').textContent=t;$('#msg').className=ok?'ok':''};
 function path(p,color,close,fill){if(!p.length)return;g.beginPath();p.forEach(([x,y],k)=>k?g.lineTo(x,y):g.moveTo(x,y));if(close)g.closePath();g.strokeStyle=color;g.lineWidth=3;g.stroke();if(fill){g.fillStyle=fill;g.fill()}}
@@ -38,27 +42,28 @@ function draw(){g.drawImage(img,0,0);if(!L)return;
  L.hoops.forEach(h=>{g.setLineDash(h.reflection?[10,8]:[]);path(h.curves[0],css('near'),true);path(h.curves[1],css('far'),true)});g.setLineDash([]);
  L.erase.forEach(p=>path(p,css('erase'),true,'#6fb7ff55'));
  L.ignore.forEach(p=>path(p,css('ignore'),true,'#72727299'));
- const polyColor=mode==='erase'||mode==='ignore'?mode:'statue';path(draft.poly,css(polyColor),false);
+ L.regions.forEach(o=>{g.setLineDash(o.reflection?[10,8]:[]);path(o.polygon,css(o.name),true,css(o.name).trim()+'44')});g.setLineDash([]);
+ const polyColor=mode==='erase'||mode==='ignore'||REGIONS.includes(mode)?mode:'statue';path(draft.poly,css(polyColor),false);
  for(const[k,n]of[['near','near'],['far','far'],['poly',polyColor]])draft[k].forEach(([x,y])=>{g.beginPath();g.arc(x,y,6,0,7);g.fillStyle=css(n);g.fill();g.strokeStyle='#000';g.lineWidth=1.5;g.stroke()})}
 function list(){const el=$('#items');el.replaceChildren();const add=(name,o,arr,flag)=>{const d=document.createElement('div');d.className='item';const t=document.createElement('span');t.textContent=name;const r=document.createElement('span');r.className='row';
   if(flag){const b=document.createElement('button');b.textContent=o.reflection===null?'Real or reflection?':o.reflection?'Reflection':'Real';if(o.reflection===null)b.style.color=css('statue');b.onclick=()=>{o.reflection=o.reflection===false;touch()};r.append(b)}
   const x=document.createElement('button');x.textContent='Delete';x.onclick=()=>{arr.splice(arr.indexOf(o),1);touch()};r.append(x);d.append(t,r);el.append(d)};
- L.statues.forEach((s,k)=>add('Statue '+(k+1),s,L.statues,true));L.hoops.forEach((h,k)=>add('Hoop '+(k+1),h,L.hoops,true));L.erase.forEach((p,k)=>add('In front '+(k+1),p,L.erase,false));L.ignore.forEach((p,k)=>add('Ignored area '+(k+1),p,L.ignore,false));
+ L.statues.forEach((s,k)=>add('Statue '+(k+1),s,L.statues,true));L.hoops.forEach((h,k)=>add('Hoop '+(k+1),h,L.hoops,true));L.erase.forEach((p,k)=>add('In front '+(k+1),p,L.erase,false));L.ignore.forEach((p,k)=>add('Ignored area '+(k+1),p,L.ignore,false));L.regions.forEach((o,k)=>add(NAMES[o.name]+' '+(k+1),o,L.regions,true));
  if(!el.children.length)el.textContent='None';
  const done=S.status.filter(s=>s&&s.reviewed).length;$('#title').textContent=S.name+' '+(i+1)+' / '+S.names.length;$('#progress').textContent=done+' reviewed. This frame: '+(S.status[i]?(S.status[i].skip?'skipped':'reviewed'):'not reviewed')+(dirty?', unsaved changes':'')}
 function touch(){dirty=true;list();draw()}
 function setMode(m){if(draft.poly.length&&m!==mode){draft.poly=[]}mode=m;document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m===m));draw()}
 let seq=0;async function go(k){if(k<0||k>=S.names.length)return;if(dirty&&!confirm('Discard unsaved changes to this frame?'))return;const my=++seq;const im=new Image();im.src='/api/frame?i='+k;const[lab]=await Promise.all([fetch('/api/label?i='+k).then(r=>r.json()),im.decode()]);if(my!==seq)return;i=k;img=im;L=lab;c.width=im.naturalWidth;c.height=im.naturalHeight;draft={near:[],far:[],poly:[]};dirty=false;say('');list();draw()}
-async function finish(){try{if(mode==='statue'||mode==='erase'||mode==='ignore'){if(draft.poly.length<3)throw Error('Click at least 3 points');mode==='statue'?L.statues.push({polygon:draft.poly,reflection:null}):L[mode].push(draft.poly);draft.poly=[];touch();return}
+async function finish(){try{if(mode==='statue'||mode==='erase'||mode==='ignore'||REGIONS.includes(mode)){if(draft.poly.length<3)throw Error('Click at least 3 points');mode==='statue'?L.statues.push({polygon:draft.poly,reflection:null}):REGIONS.includes(mode)?L.regions.push({name:mode,polygon:draft.poly,reflection:null}):L[mode].push(draft.poly);draft.poly=[];touch();return}
  const h=await post('/api/fit',{index:i,near:draft.near,far:draft.far,focal:L.focal,snap:$('#snap').checked});h.reflection=null;L.hoops.push(h);draft.near=[];draft.far=[];touch();
  say('Fit '+h.rms_px.toFixed(1)+' px from your clicks, yaw '+h.yaw.toFixed(0)+'°, depth '+(h.depth*1000).toFixed(0)+' mm, '+(h.snapped?'snapped to edges':'not snapped')+(h.rms_px>6?'. Check it: the clicks disagree.':''),h.rms_px<=6)}catch(e){say(e.message)}}
-async function save(skip){try{if(draft.near.length||draft.far.length||draft.poly.length)throw Error('Fit or undo the points you placed first');await post('/api/save',{index:i,reviewed:true,skip,focal:L.focal,statues:skip?[]:L.statues,hoops:skip?[]:L.hoops,erase:skip?[]:L.erase,ignore:skip?[]:L.ignore});S.status[i]={reviewed:true,skip};dirty=false;list();if(i+1<S.names.length)await go(i+1);else say('Saved. That was the last frame.',true)}catch(e){say(e.message)}}
+async function save(skip){try{if(draft.near.length||draft.far.length||draft.poly.length)throw Error('Fit or undo the points you placed first');await post('/api/save',{index:i,reviewed:true,skip,focal:L.focal,statues:skip?[]:L.statues,hoops:skip?[]:L.hoops,erase:skip?[]:L.erase,ignore:skip?[]:L.ignore,regions:skip?[]:L.regions});S.status[i]={reviewed:true,skip};dirty=false;list();if(i+1<S.names.length)await go(i+1);else say('Saved. That was the last frame.',true)}catch(e){say(e.message)}}
 function undo(){const a=mode==='near'||mode==='far'?draft[mode]:draft.poly;a.pop();draw()}
 c.onclick=e=>{const r=c.getBoundingClientRect(),p=[+((e.clientX-r.left)*c.width/r.width).toFixed(1),+((e.clientY-r.top)*c.height/r.height).toFixed(1)];(mode==='near'||mode==='far'?draft[mode]:draft.poly).push(p);draw()};
 document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
 $('#prev').onclick=()=>go(i-1);$('#next').onclick=()=>go(i+1);$('#todo').onclick=()=>{const k=S.status.findIndex((s,n)=>n!==i&&!s);k<0?say('All frames reviewed.',true):go(k)};
 $('#undo').onclick=undo;$('#finish').onclick=finish;$('#save').onclick=()=>save(false);$('#skip').onclick=()=>save(true);
-onkeydown=e=>{if(e.metaKey||e.ctrlKey||e.altKey)return;const k={1:()=>setMode('near'),2:()=>setMode('far'),3:()=>setMode('statue'),4:()=>setMode('erase'),5:()=>setMode('ignore'),a:()=>go(i-1),d:()=>go(i+1),z:undo,Enter:finish,' ':()=>save(false),x:()=>save(true)}[e.key];if(k){e.preventDefault();document.activeElement.blur();k()}};
+onkeydown=e=>{if(e.metaKey||e.ctrlKey||e.altKey)return;const k={1:()=>setMode('near'),2:()=>setMode('far'),3:()=>setMode('statue'),4:()=>setMode('erase'),5:()=>setMode('ignore'),6:()=>setMode('hoop_inside'),7:()=>setMode('hoop_outside'),8:()=>setMode('hoop_opening'),a:()=>go(i-1),d:()=>go(i+1),z:undo,Enter:finish,' ':()=>save(false),x:()=>save(true)}[e.key];if(k){e.preventDefault();document.activeElement.blur();k()}};
 onbeforeunload=e=>{if(dirty)e.preventDefault()};
 (async()=>{S=await fetch('/api/session').then(r=>r.json());setMode('near');await go(Math.max(0,S.status.findIndex(s=>!s)))})();
 </script>

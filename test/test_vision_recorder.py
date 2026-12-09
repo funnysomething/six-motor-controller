@@ -70,7 +70,13 @@ class VisionRecorderTest(unittest.TestCase):
         self.assertEqual(paths_for("logs/seq-dof_check-20261208-101500.jsonl"),
                          dict(log="logs/seq-dof_check-20261208-101500-vision.jsonl",
                               video="logs/seq-dof_check-20261208-101500-vision.mp4",
-                              out="logs/seq-dof_check-20261208-101500-vision.out"))
+                              out="logs/seq-dof_check-20261208-101500-vision.out",
+                              raw="logs/seq-dof_check-20261208-101500-vision-raw.mp4"))
+
+    def test_raw_video_is_requested_only_when_asked(self):
+        self.assertNotIn("--raw-video", VisionRecorder("x.jsonl").command())
+        command = VisionRecorder("x.jsonl", raw=True).command()
+        self.assertEqual(command[command.index("--raw-video") + 1], "x-vision-raw.mp4")
 
     def test_records_until_stopped_and_closes_the_video(self):
         with tempfile.TemporaryDirectory() as directory:

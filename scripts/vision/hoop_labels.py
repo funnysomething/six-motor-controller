@@ -205,6 +205,10 @@ def frame_objects(label, size):
             polygon = mask_polygon(mask & ~hidden, 200)
             if polygon is not None:
                 objects.append((name, polygon, bool(hoop['reflection'])))
+    for region in label.get('regions', []):  # outlined by hand where no cylinder fits
+        polygon = mask_polygon(fill(region['polygon'], hidden.shape) & ~hidden, 200)
+        if polygon is not None:
+            objects.append((region['name'], polygon, bool(region['reflection'])))
     return objects
 
 

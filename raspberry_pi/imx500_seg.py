@@ -44,6 +44,9 @@ def parse_args(argv=None):
     parser.add_argument('--focal', type=float, default=965.,
                         help='pixels at 1280 wide; nominal lens value, not an underwater calibration')
     parser.add_argument('--video', type=Path, help='optional annotated .mp4 (costs Pi CPU)')
+    parser.add_argument('--raw-video', type=Path,
+                        help='optional .mp4 of the camera image with nothing drawn on it, frame for frame with '
+                             '--video and the log: training data for the network (costs more Pi CPU)')
     parser.add_argument('--phase-file', help='text file with controlsd\'s phase, drawn on every video frame')
     parser.add_argument('--publish', help='Unix datagram socket for live statue tracks and hoop poses')
     parser.add_argument('--watch-pid', type=int,
@@ -273,7 +276,7 @@ def run(args):
         sensor={'output_size': SENSOR_MODE, 'bit_depth': 10},
         controls={'FrameRate': args.fps}, buffer_count=12))
     pipeline = Pipeline((args.width, args.height), input_size, args.conf, args.hoop and args.hoop_inline, args.focal)
-    worker = writer = sender = None
+    worker = writer = raw_writer = sender = None
     if args.publish:
         from raspberry_pi.stabilization.runtime.vision_link import Sender, frame_message
         sender = Sender(args.publish)
@@ -335,6 +338,14 @@ def run(args):
                 if kpi:
                     timing['dnn_ms'], timing['dsp_ms'] = (float(v) for v in kpi)
                 started = time.perf_counter()
+                if args.raw_video is not None:  # before anything is drawn
+                    import cv2
+                    if raw_writer is None:
+                        raw_writer = cv2.VideoWriter(str(args.raw_video), cv2.VideoWriter_fourcc(*'mp4v'), args.fps,
+                                                     (args.width, args.height))
+                    raw_writer.write(image)
+                    timing['raw_video_ms'] = (time.perf_counter() - started) * 1e3
+                    started = time.perf_counter()
                 if args.video is not None:
                     import cv2
                     if writer is None:
@@ -371,8 +382,9 @@ def run(args):
         camera.stop()
         if worker is not None:
             worker.close()
-        if writer is not None:
-            writer.release()
+        for video in (writer, raw_writer):
+            if video is not None:
+                video.release()
         if sender is not None:
             sender.close()
     elapsed = time.monotonic() - begin if begin is not None else 0.

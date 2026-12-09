@@ -21,15 +21,17 @@ MAX_SECONDS = 3600  # the run stops the recording; this cap covers a controlsd t
 def paths_for(log_path):
     """Vision log, video and console output named after the controlsd log."""
     stem = os.path.splitext(log_path)[0]
-    return dict(log=f"{stem}-vision.jsonl", video=f"{stem}-vision.mp4", out=f"{stem}-vision.out")
+    return dict(log=f"{stem}-vision.jsonl", video=f"{stem}-vision.mp4", out=f"{stem}-vision.out",
+                raw=f"{stem}-vision-raw.mp4")
 
 
 class VisionRecorder:
     def __init__(self, log_path, hoop=True, launcher=LAUNCHER, niceness=10, watch_pid=None, publish=None,
-                 phase_file=None, *, focal=None):
+                 phase_file=None, *, focal=None, raw=False):
         self.paths = paths_for(log_path)
         self.publish = publish  # socket path for live vision, or None to record only
         self.focal = focal
+        self.raw = raw  # also save the undrawn camera image, for labelling
         self.phase_file = phase_file  # controlsd's phase, drawn on the video, or None
         self.hoop, self.launcher, self.niceness = hoop, Path(launcher), niceness
         self.watch_pid = os.getpid() if watch_pid is None else watch_pid
@@ -41,6 +43,7 @@ class VisionRecorder:
         command += ["--publish", self.publish] if self.publish else []
         command += ["--phase-file", self.phase_file] if self.phase_file else []
         command += ["--focal", str(self.focal)] if self.focal is not None else []
+        command += ["--raw-video", self.paths["raw"]] if self.raw else []
         return command + (["--hoop"] if self.hoop else [])
 
     def start(self):
@@ -48,7 +51,7 @@ class VisionRecorder:
         if not self.launcher.is_file():
             print(f"Vision not recorded: {self.launcher} not found", file=sys.stderr)
             return None
-        for path in (self.paths["log"], self.paths["video"]):
+        for path in (self.paths["log"], self.paths["video"]) + ((self.paths["raw"],) if self.raw else ()):
             if os.path.exists(path):
                 print(f"Vision not recorded: {path} already exists", file=sys.stderr)
                 return None
