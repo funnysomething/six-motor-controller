@@ -352,7 +352,9 @@ def build_mission(params, args):
             buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy,
             focal_px=getattr(args, "camera_focal", HoopPlan.focal_px),
             min_push_N=args.min_push, yaw_sign=args.yaw_sign, pass_speed_m_s=args.hoop_pass_speed,
-            no_commit=bool(getattr(args, "hoop_no_commit", False)))
+            no_commit=bool(getattr(args, "hoop_no_commit", False)), use_sonar=not args.no_sonar)
+        if getattr(args, "scan_height", None) is not None:
+            hoop.scan_height_m = args.scan_height
         if getattr(args, "scan_lift", None) is not None:
             hoop.scan_lift_N = args.scan_lift
         for name, field in (("descend_seconds", "descend_s"), ("search_backup_seconds", "backup_s"),
@@ -532,7 +534,8 @@ def main(argv=None):
     parser.add_argument("--allow-unverified", action="store_true",
                         help="accept unverified calibration; only together with --dry-run")
     parser.add_argument("--no-sonar", action="store_true",
-                        help="hold mode without sonar: hold roll, pitch and heading only; the vehicle floats")
+                        help="hold mode without sonar: hold roll, pitch and heading only; the vehicle floats. "
+                             "Hoop mode: ignore the down sonar while searching")
     parser.add_argument("--push-up", type=float, default=0.0,
                         help=f"with --no-sonar, a fixed upward push in newtons for a vehicle that sinks, "
                              f"at most {MAX_PUSH_UP_N}")
@@ -555,6 +558,11 @@ def main(argv=None):
                         help=f"statue mode: smallest push per thruster in newtons; smaller pushes go out as "
                              f"pulses of this size (default {ApproachPlan.min_push_N:g}, about 29%% PWM, the "
                              f"dof_check level that moved the vehicle; 0 sends small pushes as they are)")
+    parser.add_argument("--scan-height", type=float,
+                        help=f"hoop mode: height of the vehicle's centre above the floor to search at, held by the "
+                             f"down sonar when it gives a reading that passes its checks (default "
+                             f"{HoopPlan.scan_height_m:g}; the hoop's centre is at 0.15). --no-sonar ignores the "
+                             f"sonar for the run")
     parser.add_argument("--scan-lift", type=float,
                         help=f"statue or hoop mode: push up in newtons while it sweeps, for a vehicle that sinks "
                              f"slowly (statue default {ApproachPlan.scan_lift_N:g}; hoop default "
@@ -619,6 +627,8 @@ def main(argv=None):
             value = getattr(args, name)
             if value is not None and not (math.isfinite(value) and 0 <= value <= 30):
                 parser.error(f"--{name.replace('_', '-')} must be 0-30 seconds")
+        if args.scan_height is not None and not 0.15 <= args.scan_height <= 0.70:
+            parser.error("--scan-height must be 0.15-0.70 m: the hoop's centre is 0.15 m up, the water 0.91 m deep")
         if args.max_backups is not None and not 0 <= args.max_backups <= 5:
             parser.error("--max-backups must be 0-5")
         if not 0 < args.hoop_pass_speed <= 0.30:
@@ -650,8 +660,8 @@ def main(argv=None):
     if args.mode in ("statue", "hoop"):
         if args.no_vision:
             parser.error("--mode statue steers by the camera: it cannot run with --no-vision")
-        if args.no_sonar:
-            parser.error(f"--mode {args.mode} never uses the sonars; leave out --no-sonar")
+        if args.no_sonar and args.mode == "statue":
+            parser.error("--mode statue never uses the sonars; leave out --no-sonar")
         args.auto_arm = True
         if args.start_delay == 2.0:
             args.start_delay = 10.0  # time to put it in the water after a detached start

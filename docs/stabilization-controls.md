@@ -713,20 +713,32 @@ After the still period the phases are:
 6. COMMIT: 0.35 N forward, turning to keep the opening centred (pure pursuit, 0.5 deg deadband), heaving only when the height drifts past 5 mm.
 7. BLIND: once the outline fills 90% of the frame, or is clipped at 70%, forward on the last heading for (last range + 0.58 m) / `--hoop-pass-speed`, then DONE. Camera gaps and the time limit do not stop it.
 
+**Down sonar while searching.** Only the down sonar is used (role 2, ESP32 sensor S2 by default, `--down-sensor` to change it); the front and side sonars are ignored. It answers on under 20% of pings, so `raspberry_pi/stabilization/sonar_height.py` keeps a reading only if it is under 1 s old and newer than the last, taken with the vehicle tilted under 8 deg, gives a height between the sensor's 2 cm minimum and the 0.91 m water depth, and agrees with the readings before it: the first height needs two readings within 4 s that agree to 4 cm plus 5 cm/s, and later readings must stay within that of the last accepted one, until two agreeing readings replace it. In DESCEND, SCAN and BACK_UP each accepted reading does three things:
+
+- DESCEND stops early once the vehicle is within 3 cm of `--scan-height` (default 0.20 m: the vehicle's centre above the floor; the hoop's centre is at 0.15 m).
+- More than 3 cm off that height starts a heave burst of 0.25 N toward it, long enough for half the error at an assumed 5 cm/s; the vehicle coasts on after it and the next reading finishes the job. The sweep's turn waits meanwhile.
+- The height change between two readings 3-15 s apart, both taken over 2 s after the last burst ended, adjusts the height trim by at most 0.01 N. That is the drift from buoyancy, so a vehicle that sinks or floats a little more each run is caught while it searches.
+
+With no accepted reading none of this runs and the search is the same as before. From POINT on only the camera steers. `--no-sonar` turns it off for a run.
+
 The hoop lost while close (outline over 60%) backs out until it is in view again. Lost from further away, it holds heading and sweeps around where it was, as the statue mode does.
 
 **Height trim.** In BLIND nothing measures height, and T1 and T2 cannot run with T3-T5, so a vehicle that sinks or floats drifts. With the model's 4 N per m/s of vertical drag, every 0.001 N of error drifts 2.5 mm over a 10 s blind pass. LINE_UP therefore estimates the push that holds height from the vertical equation of motion over the last 12 s: the mean push the stabilizer applied, plus drag times the height change, plus mass times the climb-rate change, each over the time. The trim goes out as short heave pulses between the turning and forward pushes in every phase after that, and is frozen from COMMIT on. COMMIT waits until the estimates of the last 3 s agree to 0.006 N, or to 0.012 N after 30 s of LINE_UP. `--buoyancy` gives it a starting value: pass the vehicle's sink, for example `--buoyancy -0.1` for 0.1 N, so the estimate only has to find the rest. In simulation a 0.1 N sink with noisy masks missed by 25 mm without a starting value and passed at 7 mm with `--buoyancy -0.08`.
 
-**Simulation results** (`test/test_hoop_mission.py`, plant simulator, camera rendering the hoop on the floor through the real target extractor). Largest offset of the vehicle axis from the hoop axis while its centre was inside the band, against 12.8 mm of clearance:
+**Simulation results** (`test/test_hoop_mission.py`, plant simulator, camera rendering the hoop on the floor through the real target extractor). The simulated sonar reports no echo unless a case says otherwise; before 2026-12-09 it answered every ping, which helped some cases. Largest offset of the vehicle axis from the hoop axis while its centre was inside the band, against 12.8 mm of clearance:
 
 | Case | Offset |
 | --- | ---: |
-| Rough start, neutral | 1.8 mm |
-| Start 0.2 m to port of the axis, 14 deg off | 5.1 mm |
-| Sinking 0.02 N / 0.1 N, floating 0.03 N | 4.0 / 5.6 / 3.6 mm |
-| 8 px mask jitter, parallax noise 0.1, 30% of frames missed, 0.02 N sink | 4.4 mm |
-| Focal length 965 px against the assumed 1283 px | 4.0 mm |
-| Light, barely damped, drifting yaw (the statue tests' tank model) | 1.0 mm |
+| Rough start, neutral | 3.2 mm |
+| Start 0.2 m to port of the axis, 14 deg off | 3.8 mm |
+| Sinking 0.02 N / 0.1 N, floating 0.03 N | 4.5 / 5.7 / 4.5 mm |
+| 8 px mask jitter, parallax noise 0.1, 30% of frames missed, 0.02 N sink | 5.4 mm |
+| Focal length 965 px against the assumed 1283 px | 4.9 mm |
+| Light, barely damped, drifting yaw (the statue tests' tank model) | 3.3 mm |
+| 0.03 N sink, sonar true on 15% of pings and junk on 5% | 6.6 mm |
+| 0.1 N sink, noisy masks, sonar as above, with or without `--buoyancy -0.08` | 5.5 to 13.1 mm: marginal |
+
+Searching with no hoop in view, 0.03 N sinking, neutral or 0.03 N floating, sonar as above: 18 of 18 runs held the vehicle within 6 cm of the search height, most within 3 cm. Without the sonar the sinking vehicle settled on the floor.
 
 These check the logic against a model, not the vehicle. The sideways and vertical dynamics, the surge speed, the reverse speed and the mask noise are all assumptions to measure in the tank. Time a 0.35 N push forward and in reverse over a taped 1 m before the first full pass, and run `--hoop-no-commit` first.
 

@@ -230,7 +230,7 @@ HOOP = (-0.55, 0.45, -RADIUS)  # standing on the floor (z = 0), axis along the t
 
 
 def run_hoop(start=(-1.45, 0.42, -0.40), yaw_deg=8.0, hoop=HOOP, seconds=260, hold_seconds=230.0, camera=None,
-             plant_hydro=None, gyro_noise=0.002, yaw_drift_Nm=0.0, **plan):
+             plant_hydro=None, gyro_noise=0.002, yaw_drift_Nm=0.0, sonar=None, **plan):
     """The mission through controlsd's Runtime and the plant. Returns (mission, plant, log lines, most thrusters,
     radial offsets of the vehicle axis from the hoop axis while its centre was inside the band)."""
     wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
@@ -239,6 +239,21 @@ def run_hoop(start=(-1.45, 0.42, -0.40), yaw_deg=8.0, hoop=HOOP, seconds=260, ho
     plant = Plant(truth, position=start, euler=(0.0, 0.0, math.radians(yaw_deg)))
     clock = PlantClock(plant)
     camera = HoopCamera(plant, clock, hoop, **(camera or {}))
+    # The tank's sonars answer rarely. sonar=dict(valid=share of pings with a true echo, junk=share with a
+    # random range); the rest report no echo. None: no echo ever, as if there were no sonar.
+    sonar = dict(dict(valid=0.0, junk=0.0, seed=3), **(sonar or {}))
+    rng = np.random.default_rng(sonar["seed"])
+    true_sonar = plant.sonar
+
+    def unreliable(sensor):
+        draw = rng.random()
+        if draw < sonar["valid"]:
+            return true_sonar(sensor)
+        if draw < sonar["valid"] + sonar["junk"]:
+            return float(rng.uniform(0.02, 3.0))
+        return None
+
+    plant.sonar = unreliable
     crossing = []
 
     def poll():
@@ -351,6 +366,63 @@ class ClosedLoopTest(unittest.TestCase):
             plant_hydro=dict(i_eff=[0.029, 0.070, 0.04], ang_drag_lin=[0.08, 0.12, 0.02],
                              ang_drag_quad=[0.10, 0.18, 0.02]), gyro_noise=0.01, yaw_drift_Nm=0.002)
         self.assert_passes(mission, lines, most, crossing)
+
+
+class DownSonarTest(unittest.TestCase):
+    """The down sonar during the search: 15% of pings true, 5% junk, the rest no echo."""
+
+    TANK_SONAR = dict(valid=0.15, junk=0.05)
+
+    def search_heights(self, sonar, buoyancy):
+        # It starts only 0.2 m above the search height: a 2 s descent, not the 4 s set for a surface start.
+        mission, plant, lines, most, _ = run_hoop(hoop=None, seconds=150, hold_seconds=130.0, descend_s=2.0,
+                                                  plant_hydro=dict(net_buoyancy_N=buoyancy), sonar=sonar)
+        searching = [line for line in lines if line["hoop_phase"] in (SCAN, BACK_UP)]
+        self.assertLessEqual(most, 3)
+        return mission, plant, searching
+
+    def test_sinking_vehicle_holds_the_search_height(self):
+        mission, plant, _ = self.search_heights(self.TANK_SONAR, -0.03)
+        self.assertGreater(mission.sonar.counts["accepted"], 5)
+        self.assertGreater(mission.sonar.counts["jump"] + mission.sonar.counts["unconfirmed"], 0)  # junk caught
+        self.assertAlmostEqual(-plant.p[2], 0.20, delta=0.06)  # centre height at the end
+        self.assertLess(mission.trim_N, -0.005)  # learned to push up
+        _, plant, _ = self.search_heights(None, -0.03)
+        self.assertLess(-plant.p[2], 0.12)  # without readings it sinks toward the floor
+
+    def test_floating_vehicle_holds_the_search_height(self):
+        mission, plant, _ = self.search_heights(self.TANK_SONAR, 0.03)
+        self.assertAlmostEqual(-plant.p[2], 0.20, delta=0.06)
+        self.assertGreater(mission.trim_N, 0.005)  # learned to push down
+
+    def test_only_the_down_sonar_and_only_when_asked(self):
+        stab = Stabilizer(P.make_params())
+        mission = HoopMission(stab, SimpleNamespace(poll=lambda: []))
+        self.assertEqual(stab.sonar_listener, mission._on_sonar)
+        mission._on_sonar(0, 0.30, 0.1)  # front sonar: ignored
+        mission._on_sonar(1, 0.30, 0.1)  # left sonar: ignored
+        self.assertEqual(sum(mission.sonar.counts.values()), 0)
+        mission._on_sonar(2, 0.10, 0.1)
+        self.assertEqual(mission.sonar.counts["unconfirmed"], 1)
+        args = argparse.Namespace(mode="hoop", no_sonar=True, attitude_bandwidth=None, hold_height=None,
+                                  hold_seconds=200.0, start_delay=1.0, push_down=0.0, push_up=0.0, still_seconds=2.0,
+                                  buoyancy=None, camera_focal=FOCAL, scan_lift=None, min_push=0.1, yaw_sign=1.0,
+                                  hoop_pass_speed=0.1, vision_inbox=SimpleNamespace(poll=lambda: []))
+        off = controlsd.build_mission(P.make_params(), args)
+        self.assertFalse(off.plan.use_sonar)  # --no-sonar
+        self.assertIsNone(off.stab.sonar_listener)
+
+    def test_junk_alone_never_moves_it(self):
+        mission, _, searching = self.search_heights(dict(valid=0.0, junk=0.05), 0.0)
+        self.assertEqual(mission.sonar_bursts, 0)
+        self.assertFalse(any(line["sonar_heave"] for line in searching))
+
+    def test_pass_still_works_with_the_sonar_on(self):
+        mission, _, lines, most, crossing = run_hoop(plant_hydro=dict(net_buoyancy_N=-0.03), sonar=self.TANK_SONAR)
+        self.assertEqual(mission.mode, DONE, f"{mission.reason} | {phases(lines)}")
+        self.assertTrue(crossing)
+        self.assertLess(max(crossing), 0.0128, f"radial offset up to {max(crossing) * 1000:.1f} mm")
+        self.assertLessEqual(most, 3)
 
 
 if __name__ == "__main__":
