@@ -7,6 +7,7 @@ and only Ultralytics' Linux check is skipped. Use a separate Python 3.11 environ
 
 import argparse
 import importlib.util
+import os
 from pathlib import Path
 import platform
 import shlex
@@ -86,6 +87,9 @@ def main(argv=None):
             print("Memory before export:\n" + "\n".join(line for line in memory.read_text().splitlines()
                                                        if line.startswith(("MemTotal:", "MemAvailable:", "SwapFree:"))),
                   flush=True)
+        # Sony's quantizer puts its own tensors on the GPU when it sees one and then fails on a
+        # cuda:0/cpu mix in the Segment head. Hide CUDA before torch is imported.
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
         from ultralytics import YOLO
         from ultralytics.data.utils import check_det_dataset
         from ultralytics.cfg import DEFAULT_CFG_DICT

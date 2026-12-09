@@ -44,6 +44,15 @@ scripts/vision/setup-wsl-training.sh      # apt asks for the WSL password once
 The setup script makes `~/.venvs/hoop-seg` (Python 3.11, CUDA PyTorch, `ultralytics==8.4.177` and the
 IMX500 export packages from `IMX500.md`) and installs Java 17. It stops if PyTorch cannot see the GPU.
 
+The IMX500 export runs on the CPU and peaks at about 16 GB of memory, more than WSL gets by default (half
+the PC's RAM). Give WSL more in `C:\Users\chris\.wslconfig`, then run `wsl --shutdown` from Windows:
+
+```ini
+[wsl2]
+memory=26GB
+swap=16GB
+```
+
 ## 1. Pull frames out of the recordings (MacBook)
 
 ```sh
