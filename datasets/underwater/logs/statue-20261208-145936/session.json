@@ -1,0 +1,25 @@
+{
+  "video": "statue-20261208-145936-vision.mp4",
+  "frames": 30,
+  "bootstrap": false,
+  "source": "controlsd vision recording",
+  "video_frames": 377,
+  "video_fps": 15.0,
+  "overlay_check": "jsonl",
+  "overlay_frames": 82,
+  "painted_text": [
+    [
+      0,
+      0,
+      1280,
+      52
+    ],
+    [
+      0,
+      906,
+      470,
+      960
+    ]
+  ],
+  "focus_s": []
+}

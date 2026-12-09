@@ -1,0 +1,25 @@
+{
+  "video": "seq-dof_check-20261208-151108-vision.mp4",
+  "frames": 30,
+  "bootstrap": false,
+  "source": "controlsd vision recording",
+  "video_frames": 257,
+  "video_fps": 15.0,
+  "overlay_check": "jsonl",
+  "overlay_frames": 168,
+  "painted_text": [
+    [
+      0,
+      0,
+      1280,
+      52
+    ],
+    [
+      0,
+      906,
+      470,
+      960
+    ]
+  ],
+  "focus_s": []
+}

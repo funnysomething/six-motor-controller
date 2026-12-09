@@ -1,0 +1,30 @@
+{
+  "video": "hoop-20261208-173510-vision.mp4",
+  "frames": 75,
+  "bootstrap": false,
+  "source": "controlsd vision recording",
+  "video_frames": 1020,
+  "video_fps": 15.0,
+  "overlay_check": "drawn lines only: mark frames with mask tints skip",
+  "overlay_frames": 117,
+  "painted_text": [
+    [
+      0,
+      0,
+      1280,
+      52
+    ],
+    [
+      0,
+      906,
+      470,
+      960
+    ]
+  ],
+  "focus_s": [
+    [
+      4.0,
+      10.0
+    ]
+  ]
+}
