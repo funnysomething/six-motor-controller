@@ -102,8 +102,9 @@ git add datasets/underwater/logs && git commit -m "Label hoop-20261208-173846" &
 
 `datasets/underwater/hoop_retrain_split.json` lists which sessions train and which validate. Whole
 recordings stay on one side, so validation scores reflect a run the model never saw. Validation needs both
-statues and hoops: it holds the 173510 hoop run and two statue runs. Change it if you label other runs, and
-never move the bootstrap `practice` session into `val`.
+statues and hoops: it holds the 173510 hoop run and the 163512 statue run, which also shows the hoop.
+The 155052 statue run is left out because its frames are unusable. Change the split if you label other runs,
+and never move the bootstrap `practice` session into `val`.
 
 ## 3. Train, check and export (desktop, WSL)
 
