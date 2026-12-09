@@ -2,15 +2,17 @@
 
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
 from scripts.vision import augment_haze, label_tool, log_frames, seg_gate
 from scripts.vision.hoop_labels import IGNORE_GREY, frame_objects
-from testudo_training import train_seg
+from testudo_training import export_imx500, train_seg
 
 SIZE = (320, 240)
 
@@ -163,6 +165,67 @@ class TrainArgsTests(unittest.TestCase):
             for bad in (['--freeze', '23'], ['--lr0', '0']):
                 with self.assertRaises(SystemExit):
                     train_seg.parse_args(['--data', data.name, '--weights', weights.name, *bad])
+
+
+class TwoStepExportTest(unittest.TestCase):
+    """The converter runs after the quantizer process has exited, so their memory never adds up."""
+
+    def test_converter_call_is_recorded_not_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            command_file = Path(directory) / 'converter.json'
+            original = subprocess.run
+            try:
+                export_imx500.defer_converter(command_file)
+                result = subprocess.run(['/venv/bin/imxconv-pt', '-i', 'm.onnx', '-o', 'out/'], check=True)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(json.loads(command_file.read_text()), ['/venv/bin/imxconv-pt', '-i', 'm.onnx', '-o', 'out/'])
+                self.assertEqual(subprocess.run(['true']).returncode, 0)  # other commands still run
+            finally:
+                subprocess.run = original
+
+    def test_parent_runs_converter_after_quantizer_child(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weights, data, out = root / 'best.pt', root / 'data.yaml', root / 'best_imx_model'
+            weights.touch()
+            data.touch()
+            calls = []
+
+            def fake_run(command, *rest, **options):
+                calls.append(command)
+                if '--converter-command-file' in command:  # the quantizer child
+                    out.mkdir()
+                    (out / 'labels.txt').write_text('testudo\n')
+                    Path(command[command.index('--converter-command-file') + 1]).write_text(
+                        json.dumps(['imxconv-pt', '-i', str(out / 'model_imx.onnx'), '-o', str(out)]))
+                else:  # the converter
+                    (out / 'packerOut.zip').touch()
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(export_imx500.platform, 'system', return_value='Linux'), \
+                    patch.object(export_imx500.subprocess, 'run', side_effect=fake_run):
+                code = export_imx500.main(['--weights', str(weights), '--data', str(data)])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[1][0], 'imxconv-pt')
+
+    def test_parent_fails_when_converter_output_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weights, data = root / 'best.pt', root / 'data.yaml'
+            weights.touch()
+            data.touch()
+
+            def fake_run(command, *rest, **options):
+                if '--converter-command-file' in command:
+                    Path(command[command.index('--converter-command-file') + 1]).write_text(
+                        json.dumps(['imxconv-pt', '-o', str(root)]))
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(export_imx500.platform, 'system', return_value='Linux'), \
+                    patch.object(export_imx500.subprocess, 'run', side_effect=fake_run), \
+                    patch('sys.stderr'):
+                self.assertEqual(export_imx500.main(['--weights', str(weights), '--data', str(data)]), 1)
 
 
 if __name__ == '__main__':

@@ -44,8 +44,11 @@ scripts/vision/setup-wsl-training.sh      # apt asks for the WSL password once
 The setup script makes `~/.venvs/hoop-seg` (Python 3.11, CUDA PyTorch, `ultralytics==8.4.177` and the
 IMX500 export packages from `IMX500.md`) and installs Java 17. It stops if PyTorch cannot see the GPU.
 
-The IMX500 export runs on the CPU and peaks at about 16 GB of memory, more than WSL gets by default (half
-the PC's RAM). Give WSL more in `C:\Users\chris\.wslconfig`, then run `wsl --shutdown` from Windows:
+The IMX500 export runs on the CPU in two processes. Sony's quantizer peaks at about 26 GB, counting swap.
+`export_imx500.py` then starts Sony's converter only after the quantizer process has exited, because the
+converter needs another 4 GB and the two together ran out of memory. 26 GB is more than WSL gets by
+default (half the PC's RAM). chris-desktop already has this in `C:\Users\chris\.wslconfig`. On another PC,
+add it and run `wsl --shutdown` from Windows:
 
 ```ini
 [wsl2]
