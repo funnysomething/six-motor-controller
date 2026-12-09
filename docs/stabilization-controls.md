@@ -697,13 +697,38 @@ With `--detach`, the command stays in the terminal and shows the start: the came
 
 **Time limit for any run.** `--max-seconds N` stops the run N seconds after the camera is ready and the countdown starts, in any mode. The count includes the countdown and the still period, not the camera loading. The thrusters turn off and the video closes, the same as at a normal end. A sequence that finishes first ends as usual. For example, `--max-seconds 60` cuts `dof_check`, about 105 s, after its first minute. `--hold-seconds` stays the hold length in the hold, height, tilt, bench, manual and statue modes; sequences ignore it.
 
-**Find and pass through the hoop.** `--mode hoop` starts the camera, gives the operator time to put the vehicle in the water, then levels and sweeps. A fresh, confirmed two-rim pose guides yaw, sideways thrust and heave. The vehicle holds forward thrust until the opening is centered and the vehicle faces along its axis. It starts the final straight pass after three distinct aligned observations at close range. The pass uses a fixed heading and a timer, then shuts the motors off and ends the run.
+**Find and pass through the hoop.** `--mode hoop` steers the way the statue mode does: on where the hoop sits in the image and how big it looks, with the same gyro rate loop, heave bursts and pulses. It never needs the hoop's position in metres, and the cylinder pose solver is no longer in the loop. The camera runner sends a 2D hoop target with every frame (`raspberry_pi/underwater_vision/hoop_target.py`): the opening's centre, the outline's size, and the parallax between the near rim (the outline) and the far rim (the opening's edge). Any one hoop mask at score 0.25 or more starts a target (`--hoop-conf` on the runner), and the hole inside the ring of band masks stands in for a missing opening mask. Put the vehicle in the water roughly facing the hoop. Start it with `--yaw-sign -1` if T1 and T2 still turn it the wrong way, as they did in both hoop runs on 2026-12-08.
 
 ```sh
-python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode hoop --detach
+python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode hoop --yaw-sign -1 --detach
 ```
 
-Use `--dry-run` to check the Pi's vision feed before enabling thrust. The pass assumes an upright hoop, a forward-facing camera near the vehicle centerline, and enough clearance for the vehicle envelope. `--camera-focal` sets the in-water focal length at 1280 px wide. `--hoop-pass-speed` sets the estimated average speed used to time the final push, with a default of 0.10 m/s. The timer estimates clearance past the far rim from the last confirmed range and the vehicle length. Tank validation of the optical calibration, clearance and travel speed is still needed.
+After the still period the phases are:
+
+1. DESCEND: 0.35 N down on T3-T5 for `--descend-seconds` (4 s). The hoop stands on the floor, its opening centre about 0.15 m up. There are no lift bursts in this mode.
+2. SCAN: look ahead 4 s along the launch heading, then one sweep of +-40 deg around it, about 35 s. With 53 deg of view that covers +-66 deg.
+3. BACK_UP: a sweep that saw nothing reverses 0.35 N along the launch heading for `--search-backup-seconds` (4 s, about 0.4 m), then sweeps again. After `--max-backups` (2) it sweeps +-60 and then +-120 deg in place.
+4. POINT: turn to the opening and heave until it is level, then close in until the outline is 45-60% of the frame width (about 0.5-0.7 m).
+5. LINE_UP: hold the stand-off and work in millimetres: the height offset is the range times the opening's elevation, and the sideways offset is the range times the angle between the line of sight and the hoop axis. A PD loop on each runs in bursts, heave on T3-T5 and sway on T6 with T3 and T4 holding roll, one at a time. The hoop axis heading starts as the launch heading. Each frame's parallax gives its own estimate, and their 2 s mean replaces it. The phase ends when the vehicle points within 2 deg of the opening, sits within 8 mm of the axis line and 4 mm of the hoop's height, and the height trim has settled (below), on 3 frames in a row. `--hoop-no-commit` ends the run here, for tank tests of the line-up.
+6. COMMIT: 0.35 N forward, turning to keep the opening centred (pure pursuit, 0.5 deg deadband), heaving only when the height drifts past 5 mm.
+7. BLIND: once the outline fills 90% of the frame, or is clipped at 70%, forward on the last heading for (last range + 0.58 m) / `--hoop-pass-speed`, then DONE. Camera gaps and the time limit do not stop it.
+
+The hoop lost while close (outline over 60%) backs out until it is in view again. Lost from further away, it holds heading and sweeps around where it was, as the statue mode does.
+
+**Height trim.** In BLIND nothing measures height, and T1 and T2 cannot run with T3-T5, so a vehicle that sinks or floats drifts. With the model's 4 N per m/s of vertical drag, every 0.001 N of error drifts 2.5 mm over a 10 s blind pass. LINE_UP therefore estimates the push that holds height from the vertical equation of motion over the last 12 s: the mean push the stabilizer applied, plus drag times the height change, plus mass times the climb-rate change, each over the time. The trim goes out as short heave pulses between the turning and forward pushes in every phase after that, and is frozen from COMMIT on. COMMIT waits until the estimates of the last 3 s agree to 0.006 N, or to 0.012 N after 30 s of LINE_UP. `--buoyancy` gives it a starting value: pass the vehicle's sink, for example `--buoyancy -0.1` for 0.1 N, so the estimate only has to find the rest. In simulation a 0.1 N sink with noisy masks missed by 25 mm without a starting value and passed at 7 mm with `--buoyancy -0.08`.
+
+**Simulation results** (`test/test_hoop_mission.py`, plant simulator, camera rendering the hoop on the floor through the real target extractor). Largest offset of the vehicle axis from the hoop axis while its centre was inside the band, against 12.8 mm of clearance:
+
+| Case | Offset |
+| --- | ---: |
+| Rough start, neutral | 1.8 mm |
+| Start 0.2 m to port of the axis, 14 deg off | 5.1 mm |
+| Sinking 0.02 N / 0.1 N, floating 0.03 N | 4.0 / 5.6 / 3.6 mm |
+| 8 px mask jitter, parallax noise 0.1, 30% of frames missed, 0.02 N sink | 4.4 mm |
+| Focal length 965 px against the assumed 1283 px | 4.0 mm |
+| Light, barely damped, drifting yaw (the statue tests' tank model) | 1.0 mm |
+
+These check the logic against a model, not the vehicle. The sideways and vertical dynamics, the surge speed, the reverse speed and the mask noise are all assumptions to measure in the tank. Time a 0.35 N push forward and in reverse over a taped 1 m before the first full pass, and run `--hoop-no-commit` first.
 
 **Find and touch the statue with the camera.** `--mode statue` uses the live camera to find the Testudo statue, steer to it and touch it, with no link in the water:
 

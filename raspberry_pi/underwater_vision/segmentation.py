@@ -22,10 +22,11 @@ class Detection:
     mask: np.ndarray  # bool, frame-sized
 
 
-def decode(outputs, input_size, frame_size, conf=.4, names=CLASSES):
+def decode(outputs, input_size, frame_size, conf=.4, names=CLASSES, class_conf=None):
     """outputs: [boxes, scores, classes, coefficients, protos], batch axis optional.
 
-    input_size and frame_size are (width, height). Returns detections, highest score first.
+    input_size and frame_size are (width, height). class_conf maps a class name to its own score threshold;
+    other classes use conf. Returns detections, highest score first.
     """
     if len(outputs) != 5:
         raise ValueError('Expected boxes, scores, classes, mask coefficients and prototypes')
@@ -36,7 +37,11 @@ def decode(outputs, input_size, frame_size, conf=.4, names=CLASSES):
     out_w, out_h = frame_size
     if boxes.ndim != 2 or boxes.shape[1] != 4 or protos.ndim != 3 or coefficients.shape != (len(boxes), protos.shape[0]):
         raise ValueError('Output shapes do not match a YOLO segmentation export')
-    keep = np.flatnonzero(scores >= conf)
+    thresholds = np.full(len(names), conf, np.float32)
+    for name, value in (class_conf or {}).items():
+        thresholds[names.index(name)] = value
+    rows = np.clip(np.round(classes).astype(int), 0, len(names) - 1) if len(classes) else np.zeros(0, int)
+    keep = np.flatnonzero(scores >= thresholds[rows])  # a class outside names is dropped below
     if not len(keep):
         return []
     logits = np.einsum('nc,chw->nhw', coefficients[keep], protos)

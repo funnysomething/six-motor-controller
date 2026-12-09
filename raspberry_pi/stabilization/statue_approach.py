@@ -262,6 +262,8 @@ class StatueApproach:
     exit_on_done = True
     active_phases = ACTIVE
     approach_phases = (APPROACH,)
+    committed_phases = (TOUCH, BACK_OFF)  # run to the end: no camera pause, no time limit
+    sign_check_phases = (SCAN, APPROACH, LOST)  # turning alone here, so the yaw sign can be judged
     timeout_result = "statue not touched"
 
     def __init__(self, stabilizer, vision, plan=None):
@@ -403,7 +405,7 @@ class StatueApproach:
         elif self.mode == SURFACE_CAL and elapsed >= plan.still_s:
             self._finish_settling(now)
         if (self.mode in self.active_phases and now - self.navigation_started_at > plan.run_s
-                and self.mode not in (TOUCH, BACK_OFF)):
+                and self.mode not in self.committed_phases):
             self._enter(DONE, now, f"time limit {plan.run_s:g} s: {self.timeout_result}")
         self._countdown(now)
         self._remember_heading(now)
@@ -544,9 +546,12 @@ class StatueApproach:
             return True
         return False
 
+    def _sweep_widths(self):
+        return self.plan.sweep_deg
+
     def _leg_goal(self):
         """(side, width) of the current sweep leg: +-30, +-60, ... deg, first to scan_first_side."""
-        widths = self.plan.sweep_deg
+        widths = self._sweep_widths()
         width = widths[min(self.leg // 2, len(widths) - 1)]
         side = self.scan_first_side * (1.0 if self.leg % 2 == 0 else -1.0)
         return side, math.radians(width)
@@ -648,7 +653,7 @@ class StatueApproach:
         else:
             wanted = yaw_pulse(now, torque)
         self.yaw_sent = self.yaw_sign * wanted
-        if surge or self.surge_sent or self.mode not in (SCAN, APPROACH, LOST):
+        if surge or self.surge_sent or self.mode not in self.sign_check_phases:
             self.sign_history.clear()  # a forward push on T1 and T2 can turn it too: judge turns alone
         else:
             self._check_yaw_sign(now, wanted)
@@ -699,7 +704,7 @@ class StatueApproach:
     def _control(self, now):
         plan = self.plan
         self._measure_rate(now)
-        if now - self.last_message_at > plan.vision_gap_s and self.mode not in (TOUCH, BACK_OFF):
+        if now - self.last_message_at > plan.vision_gap_s and self.mode not in self.committed_phases:
             # Camera gap: hold level and still, then carry on with the same phase when frames come back.
             if self.paused is None:
                 print("paused: no camera frames: holding still until they come back", flush=True)
@@ -775,7 +780,7 @@ class StatueApproach:
         if not (self._stopped(now) or now - self.scan_stage_since >= self.scan_yaw.stop_max_s):
             return self._horizontal(now, 0.0, 0.0)
         self.leg += 1
-        if self.leg >= 2 * len(plan.sweep_deg):
+        if self.leg >= 2 * len(self._sweep_widths()):
             self.sweeps_done += 1
             self.leg = 0
             if self.sinks < plan.max_sinks:

@@ -9,6 +9,11 @@ Each JSON datagram includes the camera frame time and statue tracks:
      "tracks": [{"id": 3, "label": "undecided", "box": [x0, y0, x1, y1], "clipped": ["bottom"]}]}
 
 When available, the optional ``hoop`` object includes its own capture time, state, and fitted pose.
+
+``hoop_target`` is this frame's 2D hoop target (underwater_vision/hoop_target.py), or null when the frame shows
+no hoop. A runner too old to compute targets leaves the key out:
+    "hoop_target": {"center_px": [612.0, 455.5], "source": "opening", "size": 0.52,
+                    "outer_px": [...], "opening_px": [...], "parallax": [0.08, -0.02], "clipped": [], "score": 0.61}
 """
 
 import json
@@ -44,8 +49,13 @@ def read_phase(path):
         return ""
 
 
-def frame_message(t_mono, frame_size, tracked, network_output, hoop=None, hoop_t_mono=None):
-    """Send statue tracks and the latest hoop result, with its own capture time."""
+def frame_message(t_mono, frame_size, tracked, network_output, hoop=None, hoop_t_mono=None, hoop_target=None,
+                  with_target=False):
+    """Send statue tracks, the latest hoop solver result with its own capture time, and the hoop target.
+
+    with_target writes the hoop_target key even when it is None, so the mission can tell a frame without a
+    hoop from a runner that does not compute targets.
+    """
     message = dict(
         t=round(float(t_mono), 4), frame=[int(v) for v in frame_size], network=bool(network_output),
         tracks=[dict(id=int(track.id), label=str(track.label), box=[round(float(v), 1) for v in blob.box],
@@ -56,6 +66,8 @@ def frame_message(t_mono, frame_size, tracked, network_output, hoop=None, hoop_t
             sample.update(center_m=list(map(float, hoop.fit.pose.center)),
                           axis=list(map(float, hoop.fit.pose.axis)), axis_valid=bool(hoop.fit.axis_valid))
         message["hoop"] = sample
+    if with_target or hoop_target is not None:
+        message["hoop_target"] = hoop_target
     return json.dumps(message, separators=(",", ":")).encode()
 
 

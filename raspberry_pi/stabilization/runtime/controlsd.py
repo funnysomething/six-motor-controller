@@ -347,15 +347,25 @@ def build_mission(params, args):
     if args.mode == "sequence":
         return Sequence(stab, args.sequence_data)
     if args.mode == "hoop":
-        return HoopMission(stab, args.vision_inbox, HoopPlan(
+        hoop = HoopPlan(
             start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
-            buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy, scan_lift_N=args.scan_lift,
-            min_push_N=args.min_push, yaw_sign=args.yaw_sign, pass_speed_m_s=args.hoop_pass_speed))
+            buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy,
+            focal_px=getattr(args, "camera_focal", HoopPlan.focal_px),
+            min_push_N=args.min_push, yaw_sign=args.yaw_sign, pass_speed_m_s=args.hoop_pass_speed,
+            no_commit=bool(getattr(args, "hoop_no_commit", False)))
+        if getattr(args, "scan_lift", None) is not None:
+            hoop.scan_lift_N = args.scan_lift
+        for name, field in (("descend_seconds", "descend_s"), ("search_backup_seconds", "backup_s"),
+                            ("max_backups", "max_backups")):
+            if getattr(args, name, None) is not None:
+                setattr(hoop, field, getattr(args, name))
+        return HoopMission(stab, args.vision_inbox, hoop)
     if args.mode == "statue":
         return StatueApproach(stab, args.vision_inbox, ApproachPlan(
             start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
             buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy, focal_px=args.camera_focal,
-            scan_lift_N=args.scan_lift, any_statue=args.any_statue, min_push_N=args.min_push,
+            scan_lift_N=ApproachPlan.scan_lift_N if args.scan_lift is None else args.scan_lift,
+            any_statue=args.any_statue, min_push_N=args.min_push,
             yaw_sign=args.yaw_sign))
     if args.mode == "edges":
         return TankEdges(stab, start_delay_s=args.start_delay, still_s=plan.surface_cal_s, speed_m_s=args.speed,
@@ -545,9 +555,10 @@ def main(argv=None):
                         help=f"statue mode: smallest push per thruster in newtons; smaller pushes go out as "
                              f"pulses of this size (default {ApproachPlan.min_push_N:g}, about 29%% PWM, the "
                              f"dof_check level that moved the vehicle; 0 sends small pushes as they are)")
-    parser.add_argument("--scan-lift", type=float, default=ApproachPlan.scan_lift_N,
-                        help=f"statue mode: push up in newtons while it sweeps, for a vehicle that sinks slowly "
-                             f"(default {ApproachPlan.scan_lift_N:g}; 0 turns it off)")
+    parser.add_argument("--scan-lift", type=float,
+                        help=f"statue or hoop mode: push up in newtons while it sweeps, for a vehicle that sinks "
+                             f"slowly (statue default {ApproachPlan.scan_lift_N:g}; hoop default "
+                             f"{HoopPlan.scan_lift_N:g}, since the hoop is on the floor; 0 turns it off)")
     parser.add_argument("--buoyancy", type=float,
                         help="height mode: net buoyancy in newtons to start from, negative if it sinks "
                              "(default 0, neutral, with the sonar; hydro.net_buoyancy_N with --no-sonar); "
@@ -583,13 +594,33 @@ def main(argv=None):
                         help="also save <log>-vision-raw.mp4, the camera image with no overlays, for labelling "
                              "training frames (more Pi CPU: a lower vision frame rate)")
     parser.add_argument("--vision-no-hoop", action="store_true",
-                        help="record statues only, without the hoop tracker (less Pi CPU)")
+                        help="leave out the cylinder pose solver (less Pi CPU); the 2D hoop target the hoop "
+                             "mission steers on is always computed")
     parser.add_argument("--hoop-pass-speed", type=float, default=HoopPlan.pass_speed_m_s,
-                        help="estimated average forward speed in m/s for timing the hoop passage")
+                        help="hoop mode: forward speed in m/s under the commit push, for timing the blind pass "
+                             f"(default {HoopPlan.pass_speed_m_s:g}; time it in the tank)")
+    parser.add_argument("--hoop-no-commit", action="store_true",
+                        help="hoop mode: end the run once lined up with the hoop axis at the stand-off, "
+                             "without going through: a tank test of the line-up")
+    parser.add_argument("--descend-seconds", type=float,
+                        help=f"hoop mode: push down this long after the still period, toward the hoop on the "
+                             f"floor (default {HoopPlan.descend_s:g}; 0 skips it)")
+    parser.add_argument("--search-backup-seconds", type=float,
+                        help=f"hoop mode: reverse this long after a sweep that sees no hoop, then sweep again "
+                             f"(default {HoopPlan.backup_s:g}, about 0.4 m)")
+    parser.add_argument("--max-backups", type=int,
+                        help=f"hoop mode: most back-ups after empty sweeps, so the stern stays off the end wall "
+                             f"(default {HoopPlan.max_backups})")
     args = parser.parse_args(argv)
     if args.mode == "hoop":
-        if args.no_vision or args.vision_no_hoop:
+        if args.no_vision:
             parser.error("--mode hoop requires live hoop vision")
+        for name in ("descend_seconds", "search_backup_seconds"):
+            value = getattr(args, name)
+            if value is not None and not (math.isfinite(value) and 0 <= value <= 30):
+                parser.error(f"--{name.replace('_', '-')} must be 0-30 seconds")
+        if args.max_backups is not None and not 0 <= args.max_backups <= 5:
+            parser.error("--max-backups must be 0-5")
         if not 0 < args.hoop_pass_speed <= 0.30:
             parser.error("--hoop-pass-speed must be positive and at most 0.30 m/s")
         if not math.isfinite(args.camera_focal) or args.camera_focal <= 0:

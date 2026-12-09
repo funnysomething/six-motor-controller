@@ -236,7 +236,7 @@ class FakeCameraTests(unittest.TestCase):
                 code, lines, _ = self.run_fake((0, 0, 4056, 3040), frames=4, extra=extra)
                 frames = lines[1:]
                 self.assertEqual(len(frames), 4)
-                for key in ('meta_ms', 'copy_ms', 'parse_ms', 'decode_ms', 'statue_ms'):
+                for key in ('meta_ms', 'copy_ms', 'parse_ms', 'decode_ms', 'statue_ms', 'target_ms', 'video_wait_ms'):
                     self.assertIn(key, frames[-1]['timing_ms'])
                 hoop_keys = set().union(*(f['timing_ms'] for f in frames)) & {'hoop_ms', 'hoop_send_ms'}
                 if not extra:
@@ -279,6 +279,9 @@ class FakeCameraTests(unittest.TestCase):
         self.assertEqual([m['t'] for m in got], [line['t_mono'] for line in lines[1:]])
         self.assertEqual(got[-1]['frame'], [1280, 960])
         self.assertEqual(got[-1]['tracks'][0]['box'], [750., 300., 950., 500.])
+        self.assertIn('hoop_target', got[-1])  # null: this frame has a statue and no hoop
+        self.assertIsNone(got[-1]['hoop_target'])
+        self.assertIsNone(lines[-1]['hoop_target'])
 
     def test_frame_line_is_what_controlsd_waits_for(self):
         _, lines, _ = self.run_fake((0, 0, 4056, 3040), frames=3)

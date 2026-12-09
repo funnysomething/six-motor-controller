@@ -2,8 +2,9 @@
 """Run the underwater segmentation model on the IMX500 and the reflection rules and hoop solver on the Pi.
 
 The camera runs the network on the whole 4:3 sensor (640x480 input, no crop, no stretch). The Pi decodes
-the masks, applies the statue pair rule and tracker, optionally runs the hoop solver, and writes one
-JSON line per frame with timings. It never sends motor commands. See testudo_training/IMX500.md.
+the masks, applies the statue pair rule and tracker, finds the hoop as a 2D target (hoop_target.py),
+optionally runs the hoop solver, and writes one JSON line per frame with timings. Video is drawn and
+encoded on a thread beside the camera loop. It never sends motor commands. See testudo_training/IMX500.md.
 """
 
 import argparse
@@ -13,8 +14,10 @@ import os
 import multiprocessing
 from multiprocessing import shared_memory
 from pathlib import Path
+import queue
 import signal
 import sys
+import threading
 import time
 
 import numpy as np
@@ -23,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from raspberry_pi.underwater_capture import SENSOR_MODE, field_of_view  # noqa: E402
 from raspberry_pi.underwater_vision import StatueTracker, blobs_from_masks  # noqa: E402
 from raspberry_pi.underwater_vision.hoop import Camera, HoopModel  # noqa: E402
+from raspberry_pi.underwater_vision.hoop_target import HOOP_CLASSES, extract as hoop_target  # noqa: E402
 from raspberry_pi.underwater_vision.hoop_tracker import HoopTracker, HoopTrackerConfig  # noqa: E402
 from raspberry_pi.underwater_vision.segmentation import CLASSES, decode, largest_hoop  # noqa: E402
 from raspberry_pi.underwater_vision.state import vision_state  # noqa: E402
@@ -38,7 +42,11 @@ def parse_args(argv=None):
     parser.add_argument('--fps', type=float, default=15.)
     parser.add_argument('--seconds', type=float, default=60.)
     parser.add_argument('--conf', type=float, default=.4)
-    parser.add_argument('--hoop', action='store_true', help='also run the hoop solver on the Pi CPU')
+    parser.add_argument('--hoop-conf', type=float, default=.25,
+                        help='score threshold for the three hoop classes (default 0.25; --conf sets the statue\'s). '
+                             'Any one hoop mask starts the 2D hoop target the hoop mission steers on')
+    parser.add_argument('--hoop', action='store_true',
+                        help='also run the cylinder pose solver on the Pi CPU; logged, nothing steers on it')
     parser.add_argument('--hoop-inline', action='store_true',
                         help='run the hoop solver in the camera loop instead of its own process (slower; for comparison)')
     parser.add_argument('--focal', type=float, default=965.,
@@ -58,8 +66,9 @@ def parse_args(argv=None):
         parser.error('Refusing to overwrite an existing log or video')
     if args.width * 3 != args.height * 4:
         parser.error('Use a 4:3 frame so the frame and the network input show the same field of view')
-    if not (math.isfinite(args.fps) and args.fps > 0 and args.seconds > 0 and 0 < args.conf < 1):
-        parser.error('fps and seconds must be positive and conf in (0, 1)')
+    if not (math.isfinite(args.fps) and args.fps > 0 and args.seconds > 0 and 0 < args.conf < 1
+            and 0 < args.hoop_conf < 1):
+        parser.error('fps and seconds must be positive and conf and hoop-conf in (0, 1)')
     if args.labels is not None:
         names = tuple(line.strip() for line in args.labels.read_text().splitlines() if line.strip())
         if names != CLASSES:
@@ -70,18 +79,24 @@ def parse_args(argv=None):
 class Pipeline:
     """Everything after the network. Hardware-free so it can be tested and replayed."""
 
-    def __init__(self, frame_size, input_size, conf=.4, hoop=False, focal_1280=965.):
+    def __init__(self, frame_size, input_size, conf=.4, hoop=False, focal_1280=965., hoop_conf=.25):
         self.frame_size, self.input_size, self.conf = frame_size, input_size, conf
+        self.class_conf = {name: hoop_conf for name in HOOP_CLASSES}
         self.statues = StatueTracker()
         focal = focal_1280 * frame_size[0] / 1280
         self.camera = Camera(focal, focal, frame_size[0] / 2, frame_size[1] / 2, frame_size)
         self.hoops = HoopTracker(self.camera, HoopModel(), HoopTrackerConfig(max_gap_s=.6)) if hoop else None
+        self.target = None  # the 2D hoop target of the last step, or None
 
     def step(self, outputs, image, t):
         timing = {}
         started = time.perf_counter()
-        found = [] if outputs is None else decode(outputs, self.input_size, self.frame_size, self.conf)
+        found = [] if outputs is None else decode(outputs, self.input_size, self.frame_size, self.conf,
+                                                  class_conf=self.class_conf)
         timing['decode_ms'] = (time.perf_counter() - started) * 1e3
+        started = time.perf_counter()
+        self.target = hoop_target(found, self.frame_size)
+        timing['target_ms'] = (time.perf_counter() - started) * 1e3
         started = time.perf_counter()
         tracked = self.statues.update(blobs_from_masks([d.mask for d in found if d.name == 'testudo'], image), t)
         timing['statue_ms'] = (time.perf_counter() - started) * 1e3
@@ -212,9 +227,11 @@ class HoopWorker:
         self.memory.unlink()
 
 
-def record(found, tracked, hoop, timing, t, capture_ns, hoop_t=None):
-    """One log line. hoop_t: time of the frame the hoop state comes from, when it is not this frame."""
+def record(found, tracked, hoop, timing, t, capture_ns, hoop_t=None, target=None):
+    """One log line. hoop_t: time of the frame the hoop state comes from, when it is not this frame.
+    target: this frame's 2D hoop target, or None."""
     state = vision_state(tracked, capture_ns, time.monotonic_ns())
+    state['hoop_target'] = None if target is None else target.to_dict()
     state['testudo']['sources'] = ['imx500_seg'] if tracked else []
     if hoop is not None:
         state['hoop'].update(state=hoop.state, phase=hoop.phase)
@@ -233,7 +250,7 @@ def record(found, tracked, hoop, timing, t, capture_ns, hoop_t=None):
     return state
 
 
-def draw(image, found, tracked, hoop, camera):
+def draw(image, found, tracked, hoop, camera, target=None):
     import cv2
     from raspberry_pi.underwater_vision.hoop import rims
     colors = dict(testudo=(0, 140, 255), hoop_inside=(60, 220, 60), hoop_outside=(220, 60, 220),
@@ -250,7 +267,94 @@ def draw(image, found, tracked, hoop, camera):
         for points in rims(hoop.fit.pose.vector(), HoopModel()):
             cv2.polylines(view, [np.round(camera.project(points)).astype(np.int32)], True,
                           (0, 255, 0) if hoop.state == 'confirmed' else (0, 220, 255), 3)
+    if target is not None:  # white: the outline; cyan: the opening and the aim point
+        for ellipse, color in ((target.outer_px, (255, 255, 255)), (target.opening_px, (255, 255, 0))):
+            if ellipse is not None:
+                cx, cy, rx, ry = (int(round(v)) for v in ellipse)
+                cv2.ellipse(view, (cx, cy), (max(rx, 1), max(ry, 1)), 0, 0, 360, color, 2)
+        u, v = (int(round(c)) for c in target.center_px)
+        cv2.drawMarker(view, (u, v), (255, 255, 0), cv2.MARKER_CROSS, 40, 3)
+        p = '' if target.parallax is None else f' p {target.parallax[0]:+.2f} {target.parallax[1]:+.2f}'
+        cv2.putText(view, f'hoop {target.source} size {target.size:.2f}{p}', (12, 76), 0, .8, (255, 255, 0), 2)
     return view
+
+
+class VideoThread:
+    """Draws and encodes the videos on a thread beside the camera loop.
+
+    Encoding took 36-40 ms of each frame in the loop on 2026-12-08. Every frame is still written, in order:
+    when the queue is full the camera loop waits instead of dropping one, so both videos stay frame for frame
+    with the log. OpenCV's encoder releases the GIL, so the thread runs on another core.
+    """
+
+    def __init__(self, args, camera, maxsize=8):
+        self.args, self.camera = args, camera
+        self.writer = self.raw_writer = None
+        self.error = None
+        self.last_ms = {}
+        self.jobs = queue.Queue(maxsize)
+        self.thread = threading.Thread(target=self._run, name='video', daemon=True)
+        self.thread.start()
+
+    def submit(self, image, found, tracked, hoop, target, label):
+        """Queue one frame. Returns the seconds the camera loop waited for space."""
+        if self.error is not None:
+            raise RuntimeError('The video thread failed') from self.error
+        started = time.perf_counter()
+        self.jobs.put((image, found, tracked, hoop, target, label))
+        return time.perf_counter() - started
+
+    def _open(self, path):
+        import cv2
+        return cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), self.args.fps,
+                               (self.args.width, self.args.height))
+
+    def _run(self):
+        while True:
+            job = self.jobs.get()
+            if job is None:
+                return
+            if self.error is not None:
+                continue  # keep draining so the camera loop never blocks on a dead thread
+            try:
+                self._write(*job)
+            except Exception as error:  # reported to the camera loop at its next submit or at close
+                self.error = error
+
+    def _write(self, image, found, tracked, hoop, target, label):
+        import cv2
+        args = self.args
+        started = time.perf_counter()
+        if args.raw_video is not None:  # before anything is drawn
+            if self.raw_writer is None:
+                self.raw_writer = self._open(args.raw_video)
+            self.raw_writer.write(image)
+            self.last_ms['raw_video_ms'] = (time.perf_counter() - started) * 1e3
+            started = time.perf_counter()
+        if args.video is not None:
+            if self.writer is None:
+                self.writer = self._open(args.video)
+            view = draw(image, found, tracked, hoop, self.camera, target)
+            # Run time on every frame: the video plays at --fps even when the Pi records fewer.
+            cv2.putText(view, label, (12, args.height - 16), 0, .8, (255, 255, 255), 2)
+            if args.phase_file:  # controlsd's phase, read every frame: it changes at any step
+                from raspberry_pi.stabilization.runtime.vision_link import read_phase
+                phase = read_phase(args.phase_file)
+                if phase:
+                    cv2.putText(view, phase, (12, 36), 0, 1.0, (0, 0, 0), 5)
+                    cv2.putText(view, phase, (12, 36), 0, 1.0, (0, 255, 255), 2)
+            self.writer.write(view)
+            self.last_ms['video_ms'] = (time.perf_counter() - started) * 1e3
+
+    def close(self):
+        """Write what is queued, then close both files."""
+        self.jobs.put(None)
+        self.thread.join()
+        for video in (self.writer, self.raw_writer):
+            if video is not None:
+                video.release()
+        if self.error is not None:  # printed, not raised: close runs in a finally, after the log is safe
+            print(f'Video thread failed; the video may be short: {self.error!r}', file=sys.stderr, flush=True)
 
 
 def process_alive(pid):
@@ -275,13 +379,12 @@ def run(args):
         main={'size': (args.width, args.height), 'format': 'RGB888'},
         sensor={'output_size': SENSOR_MODE, 'bit_depth': 10},
         controls={'FrameRate': args.fps}, buffer_count=12))
-    pipeline = Pipeline((args.width, args.height), input_size, args.conf, args.hoop and args.hoop_inline, args.focal)
-    worker = writer = raw_writer = sender = None
+    pipeline = Pipeline((args.width, args.height), input_size, args.conf, args.hoop and args.hoop_inline, args.focal,
+                        args.hoop_conf)
+    worker = videos = sender = None
     if args.publish:
         from raspberry_pi.stabilization.runtime.vision_link import Sender, frame_message
         sender = Sender(args.publish)
-    if args.phase_file:
-        from raspberry_pi.stabilization.runtime.vision_link import read_phase
     print('Loading the network into the IMX500; the first load can take minutes.', flush=True)
     imx500.show_network_fw_progress_bar()
     camera.start()
@@ -292,6 +395,8 @@ def run(args):
     try:
         if args.hoop and not args.hoop_inline:
             worker = HoopWorker((args.width, args.height), args.focal)
+        if args.video is not None or args.raw_video is not None:
+            videos = VideoThread(args, pipeline.camera)
         with args.log.open('w', buffering=1) as log:  # line by line: controlsd waits for the first frame
             while begin is None or time.monotonic() - begin < args.seconds:
                 waited = time.perf_counter()
@@ -324,9 +429,12 @@ def run(args):
                 if worker is not None:
                     worker.collect(timing)
                     hoop, hoop_t = worker.state, worker.frame_t
+                target = pipeline.target
                 if sender is not None:  # publish before submitting more work or encoding video
                     sender.send(frame_message(begin + t, (args.width, args.height), tracked, outputs is not None,
-                                              hoop, None if hoop_t is None else begin + hoop_t))
+                                              hoop, None if hoop_t is None else begin + hoop_t,
+                                              hoop_target=target.to_dict() if target is not None else None,
+                                              with_target=True))
                 if worker is not None:
                     worker.submit(image, found, t, timing)
                 if frames:  # the first wait includes the firmware upload
@@ -337,32 +445,13 @@ def run(args):
                 kpi = imx500.get_kpi_info(metadata) if hasattr(imx500, 'get_kpi_info') else None
                 if kpi:
                     timing['dnn_ms'], timing['dsp_ms'] = (float(v) for v in kpi)
-                started = time.perf_counter()
-                if args.raw_video is not None:  # before anything is drawn
-                    import cv2
-                    if raw_writer is None:
-                        raw_writer = cv2.VideoWriter(str(args.raw_video), cv2.VideoWriter_fourcc(*'mp4v'), args.fps,
-                                                     (args.width, args.height))
-                    raw_writer.write(image)
-                    timing['raw_video_ms'] = (time.perf_counter() - started) * 1e3
-                    started = time.perf_counter()
-                if args.video is not None:
-                    import cv2
-                    if writer is None:
-                        writer = cv2.VideoWriter(str(args.video), cv2.VideoWriter_fourcc(*'mp4v'), args.fps,
-                                                 (args.width, args.height))
-                    view = draw(image, found, tracked, hoop, pipeline.camera)
-                    # Run time on every frame: the video plays at --fps even when the Pi records fewer.
-                    cv2.putText(view, f't {begin + t:.2f} s  run {t:6.2f} s', (12, args.height - 16), 0, .8,
-                                (255, 255, 255), 2)
-                    if args.phase_file:  # controlsd's phase, read every frame: it changes at any step
-                        phase = read_phase(args.phase_file)
-                        if phase:
-                            cv2.putText(view, phase, (12, 36), 0, 1.0, (0, 0, 0), 5)
-                            cv2.putText(view, phase, (12, 36), 0, 1.0, (0, 255, 255), 2)
-                    writer.write(view)
-                    timing['video_ms'] = (time.perf_counter() - started) * 1e3
-                state = record(found, tracked, hoop, timing, t, metadata.get('SensorTimestamp', 0), hoop_t)
+                if videos is not None:
+                    # video_ms and raw_video_ms are the thread's times for an earlier frame; video_wait_ms is
+                    # what this loop waited for queue space, the only video cost it pays.
+                    timing.update(videos.last_ms)
+                    timing['video_wait_ms'] = 1e3 * videos.submit(
+                        image, found, tracked, hoop, target, f't {begin + t:.2f} s  run {t:6.2f} s')
+                state = record(found, tracked, hoop, timing, t, metadata.get('SensorTimestamp', 0), hoop_t, target)
                 state['network_output'] = outputs is not None
                 state['t_mono'] = round(begin + t, 4)  # time.monotonic(), the clock of controlsd's "t"
                 log.write(json.dumps(state) + '\n')
@@ -382,9 +471,8 @@ def run(args):
         camera.stop()
         if worker is not None:
             worker.close()
-        for video in (writer, raw_writer):
-            if video is not None:
-                video.release()
+        if videos is not None:
+            videos.close()
         if sender is not None:
             sender.close()
     elapsed = time.monotonic() - begin if begin is not None else 0.

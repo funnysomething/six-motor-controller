@@ -1,3 +1,11 @@
+"""controlsd --mode hoop: find the hoop, line up with its axis and pass through it.
+
+The closed-loop tests run the real controlsd Runtime, Stabilizer, allocator and output layer against the plant
+simulator. Their camera renders the hoop on the tank floor as the network would mask it and runs the real
+hoop_target extractor on those masks, so the parallax sign is tested end to end.
+"""
+
+import argparse
 import contextlib
 import io
 import json
@@ -9,111 +17,340 @@ import numpy as np
 
 from raspberry_pi.stabilization import params as P
 from raspberry_pi.stabilization.control import Stabilizer
-from raspberry_pi.stabilization.hoop_mission import APPROACH, DONE, PASS, SCAN, HoopMission
-from raspberry_pi.stabilization.mathutil import q_to_R
+from raspberry_pi.stabilization.hoop_mission import (BACK_UP, BLIND, COMMIT, DESCEND, LINE_UP, POINT, HoopMission,
+                                                     HoopPlan, parse_target)
+from raspberry_pi.stabilization.mathutil import q_from_euler, q_to_R
 from raspberry_pi.stabilization.plant import Plant
-from raspberry_pi.stabilization.runtime.controlsd import Runtime, build_mission
+from raspberry_pi.stabilization.runtime import controlsd
+from raspberry_pi.stabilization.runtime.controlsd import Runtime
 from raspberry_pi.stabilization.runtime.hal import MotorOutput
-from raspberry_pi.stabilization.runtime.vision_link import frame_message
-from raspberry_pi.stabilization.supervisor import ABORT, Health
+from raspberry_pi.stabilization.statue_approach import SCAN
+from raspberry_pi.stabilization.supervisor import DONE, Health
+from raspberry_pi.underwater_vision.hoop_target import extract
+from test.hoop_scene import RADIUS, render
 from test.test_runtime import Pin, PlantClock, PlantImu, PlantLink
 
-
-def hoop_frame(now, center=(0.0, 0.0, 0.4), axis=(0.0, 0.0, 1.0), state="confirmed", pose_time=None):
-    pose = SimpleNamespace(center=center, axis=axis)
-    hoop = SimpleNamespace(state=state, fit=SimpleNamespace(pose=pose, axis_valid=True))
-    return json.loads(frame_message(now, (1280, 960), [], True, hoop, pose_time))
+WIDTH, HEIGHT = 1280, 960
+FOCAL = HoopPlan.focal_px
 
 
-class HoopMissionTest(unittest.TestCase):
+def target_message(t, center=(640, 480), size=0.5, parallax=(0.0, 0.0), clipped=(), source="opening"):
+    half = size * WIDTH / 2
+    return dict(t=t, frame=[WIDTH, HEIGHT], network=True, tracks=[], hoop_target=dict(
+        center_px=list(center), source=source, size=size, outer_px=[center[0], center[1], half, half],
+        opening_px=None, parallax=None if parallax is None else list(parallax), clipped=list(clipped), score=.6))
+
+
+def empty_message(t):
+    return dict(t=t, frame=[WIDTH, HEIGHT], network=True, tracks=[], hoop_target=None)
+
+
+class ParseTargetTest(unittest.TestCase):
+    def test_signs_and_range(self):
+        s = parse_target(target_message(1.0, center=(740, 430), size=0.5), FOCAL)
+        self.assertGreater(s.bearing, 0)  # right of centre: starboard
+        self.assertLess(s.elevation, 0)  # above centre
+        self.assertAlmostEqual(s.bearing, math.atan2(100, FOCAL))
+        # half-height 320 px: range = R * f / 320
+        self.assertAlmostEqual(s.range_m, RADIUS * FOCAL / 320, places=6)
+
+    def test_nothing_or_garbage_is_none(self):
+        self.assertIsNone(parse_target(empty_message(1.0), FOCAL))
+        bad = target_message(1.0)
+        bad["hoop_target"]["center_px"] = ["x", 3]
+        self.assertIsNone(parse_target(bad, FOCAL))
+        bad = target_message(1.0)
+        bad["hoop_target"]["size"] = float("nan")
+        self.assertIsNone(parse_target(bad, FOCAL))
+
+
+class StepTest(unittest.TestCase):
+    """The mission stepped by hand, with hand-made target messages."""
+
     def setUp(self):
         self.frames = []
-        vision = SimpleNamespace(poll=lambda: self.frames)
-        self.mission = HoopMission(Stabilizer(P.make_params()), vision)
+        self.mission = HoopMission(Stabilizer(P.make_params()), SimpleNamespace(poll=lambda: self.frames))
         self.mission.navigation_started_at = 0.0
+        self.mission.launch_yaw = self.mission.axis_yaw = 0.0
         self.mission._start_scan(0.0, 0.0, 1.0, 4.0, "test scan")
 
-    def observe(self, now, **kwargs):
-        self.frames[:] = [hoop_frame(now, **kwargs)]
-        return self.mission.step(now, Health())
-
-    def test_requires_fresh_axis_and_distinct_aligned_frames(self):
-        self.observe(0.8, pose_time=0.0)
-        self.assertEqual(self.mission.mode, SCAN)
-        self.observe(1.0, state="candidate")
-        self.assertEqual(self.mission.mode, SCAN)
-
-        self.observe(1.2, axis=(0.3, 0, 0.95))
-        self.assertEqual(self.mission.mode, APPROACH)
-        self.assertEqual(self.mission.surge_sent, 0)
-        self.assertGreater(self.mission.yaw_torque, 0)
-
-        self.observe(1.4)
-        self.observe(1.5, pose_time=1.4)
-        self.assertEqual(self.mission.aligned, 1)
-        self.observe(1.6)
-        self.assertEqual(self.mission.mode, APPROACH)
-        self.observe(1.8)
-        self.assertEqual(self.mission.mode, PASS)
-        self.assertGreater(self.mission.surge_sent, 0)
-
-        self.frames.clear()
-        self.mission.step(1.9, Health(link_ok=False))
-        self.assertEqual(self.mission.mode, ABORT)
-        self.assertEqual(self.mission.surge, 0)
-
-    def test_simulated_pass_clears_the_far_rim_and_stops(self):
-        wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
-        params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
-        plant = Plant(params, position=(-1.40, 0.41, -0.44), euler=(0, 0, math.radians(-5)))
-        clock = PlantClock(plant)
-        center = np.array([-0.65, 0.45, -0.46])
-        camera_offset = np.array([0.2, 0.0, 0.0])
-        next_frame = clock.now
-        crossing_offsets = []
-
-        def poll():
-            nonlocal next_frame
-            if clock.now < next_frame:
-                return []
-            next_frame += 0.1
-            R = q_to_R(plant.q)
-            forward, right, down = R.T @ (center - plant.p) - camera_offset
-            ax, ay, az = R[0, :]
-            if mission.mode == PASS and abs(center[0] - plant.p[0]) <= 0.055:
-                crossing_offsets.append(np.linalg.norm((center - plant.p)[1:]))
-            return [hoop_frame(clock.now, (right, down, forward), (ay, az, ax),
-                               state="confirmed" if forward > 0.20 else "unknown")]
-
-        mission = build_mission(params, SimpleNamespace(
-            mode="hoop", no_sonar=False, hold_height=None, hold_seconds=90.0, start_delay=0.1,
-            still_seconds=0.4, push_down=0.0, push_up=0.0, buoyancy=None, scan_lift=0.0, min_push=0.1,
-            yaw_sign=1.0, hoop_pass_speed=0.1, vision_inbox=SimpleNamespace(poll=poll)))
-        mission.bench_bias = plant.gyro_bias
-        pins = [Pin() for _ in range(6)]
-        output = MotorOutput(PlantLink(plant, params, pins, clock), pins, clock=clock)
-        log = io.StringIO()
-        runtime = Runtime(params, PlantImu(plant), output, mission, clock=clock, sleep=clock.sleep, log=log)
-        runtime.handle_command("arm", clock.now)
+    def feed(self, now, message, health=None):
+        self.frames[:] = [message]
         with contextlib.redirect_stdout(io.StringIO()):
-            runtime.run(until=clock.now + 95.0)
+            return self.mission.step(now, health or Health())
 
-        lines = [json.loads(line) for line in log.getvalue().splitlines()]
-        phases = [line["hoop_phase"] for line in lines]
-        self.assertIn(PASS, phases, mission.reason)
-        self.assertEqual(mission.mode, DONE, mission.reason)
-        self.assertTrue(crossing_offsets)
-        self.assertLess(max(crossing_offsets), 0.0254)
-        self.assertGreater(plant.p[0] + camera_offset[0] - 0.42, center[0] + 0.055)
+    def test_two_of_four_frames_start_pointing(self):
+        self.feed(0.1, target_message(0.1, center=(900, 480)))
+        self.assertEqual(self.mission.mode, SCAN)
+        self.feed(0.2, empty_message(0.2))
+        self.feed(0.3, target_message(0.3, center=(900, 480)))
+        self.assertEqual(self.mission.mode, POINT)
+        self.feed(0.32, target_message(0.32, center=(900, 480)))
+        self.assertGreater(self.mission.yaw_torque, 0)  # turns to starboard, toward the hoop
+
+    def test_old_runner_without_targets_is_ignored(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.frames[:] = [dict(t=0.1, frame=[WIDTH, HEIGHT], network=True, tracks=[])]
+            self.mission.step(0.1, Health())
+        self.assertIn("no hoop_target", out.getvalue())
+        self.assertEqual(len(self.mission.seen), 0)
+
+    def test_parallax_moves_the_axis_heading(self):
+        # The camera 5 cm to starboard of an axis at 0 deg, 0.6 m away, pointing at the hoop centre.
+        x, d = 0.05, 0.6
+        los = -math.asin(x / d)
+        half = math.degrees(math.atan2(RADIUS, d))
+        self.mission.mode = POINT
+        self.mission.stab.attitude.q = q_from_euler(0.0, 0.0, los)
+        for i in range(8):
+            t = 0.1 * (i + 1)
+            message = target_message(t, size=2 * FOCAL * math.tan(math.radians(half)) / WIDTH, parallax=(x / RADIUS, 0))
+            message["hoop_target"]["outer_px"][3] = FOCAL * RADIUS / d
+            self.feed(t, message)
+        self.assertEqual(self.mission.axis_samples and len(self.mission.axis_samples) >= 5, True)
+        self.assertAlmostEqual(self.mission.axis_yaw, 0.0, delta=math.radians(0.5))
+        self.assertAlmostEqual(self.mission.lateral_m(), x, delta=0.005)
+
+    def test_sway_goes_toward_the_axis_line(self):
+        m = self.mission
+        m.mode, m.mode_since = LINE_UP, 0.0
+        m.axis_yaw = math.radians(10)  # the axis is 10 deg to starboard of the line of sight
+        m.stab.attitude.q = q_from_euler(0.0, 0.0, 0.0)
+        output = self.feed(0.1, target_message(0.1, size=0.5))
+        # The axis line reaches back from the hoop to port of the vehicle, so the vehicle sits to starboard of it
+        self.assertAlmostEqual(m.lateral_m(), m.sighting.range_m * math.sin(math.radians(10)))
+        self.assertLess(m.sway_sent, 0)  # and sways to port
+        self.assertEqual(m.yaw_sent, 0.0)
+        self.assertNotEqual(output[5], 0.0)  # T6 runs
+        self.assertEqual(sum(bool(p) for p in output), sum(bool(output[i]) for i in (2, 3, 5)))
+
+    def test_lined_up_frames_commit_then_blind_on_a_full_frame(self):
+        m = self.mission
+        m.mode, m.mode_since = LINE_UP, 0.0
+        m.trim_log.extend([(-3.0, 0.0), (0.0, 0.0)])  # the height trim has settled
+        for i in range(3):
+            self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), size=0.5))
+        self.assertEqual(m.mode, COMMIT)
+        self.feed(0.4, target_message(0.4, size=0.6))
+        self.assertGreater(m.surge_sent, 0)
+        self.feed(0.5, target_message(0.5, size=0.95))
+        self.assertEqual(m.mode, BLIND)
+        until = m.blind_until
+        self.feed(0.6, empty_message(0.6), Health())
+        self.assertEqual(m.mode, BLIND)  # a lost hoop does not stop the blind pass
+        self.feed(until + 0.01, empty_message(until))
+        self.assertEqual(m.mode, DONE)
+
+    def test_line_up_waits_for_the_height_trim(self):
+        m = self.mission
+        m.mode, m.mode_since = LINE_UP, 0.0
+        for i in range(5):
+            self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), size=0.5))
+        self.assertEqual(m.mode, LINE_UP)  # lined up, but no trim estimate yet
+        m.trim_log.extend([(-3.0, -0.05), (0.0, -0.04)])  # agreeing to 0.01 N: more than 0.006 N apart
+        self.feed(0.7, target_message(0.7, size=0.5))
+        self.assertEqual(m.mode, LINE_UP)
+        m.mode_since = -31.0  # after 30 s twice the spread is accepted
+        for i in range(3):
+            self.feed(0.8 + 0.1 * i, target_message(0.8 + 0.1 * i, size=0.5))
+        self.assertEqual(m.mode, COMMIT)
+
+    def test_no_commit_ends_lined_up(self):
+        m = self.mission
+        m.plan.no_commit = True
+        m.mode, m.mode_since = LINE_UP, 0.0
+        m.trim_log.extend([(-3.0, 0.0), (0.0, 0.0)])  # the height trim has settled
+        for i in range(3):
+            self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), size=0.5))
+        self.assertEqual(m.mode, DONE)
+        self.assertTrue(m.lined_up)
+
+    def test_lost_close_backs_out_and_lost_far_holds(self):
+        m = self.mission
+        m.mode, m.mode_since = LINE_UP, 0.0
+        self.feed(0.1, target_message(0.1, size=0.65))
+        self.feed(2.0, empty_message(2.0))
+        self.assertEqual(m.mode, "BACK_OUT")
+        self.assertLess(m.surge_sent, 0)
+        m.mode, m.mode_since = POINT, 2.0
+        self.feed(2.1, target_message(2.1, size=0.2))
+        self.feed(4.0, empty_message(4.0))
+        self.assertEqual(m.mode, "LOST")
+
+
+class HoopCamera:
+    """The vehicle's camera on the plant: renders the hoop, extracts its target, delivers frames late."""
+
+    def __init__(self, plant, clock, hoop, axis=(1.0, 0.0, 0.0), focal=FOCAL, fps=10.0, latency_s=0.15,
+                 offset=(0.2, 0.0, 0.0), jitter_px=0.0, parallax_sigma=0.0, drop=0.0, seed=1):
+        self.plant, self.clock = plant, clock
+        self.hoop = None if hoop is None else np.asarray(hoop, float)
+        self.axis = np.asarray(axis, float)
+        self.focal, self.period, self.latency = focal, 1.0 / fps, latency_s
+        self.offset = np.asarray(offset, float)
+        self.next_frame = clock.now
+        self.queue = []
+        # Mask noise: the network's masks come from 160x120 prototypes, 8 px per cell at 1280 wide, and the
+        # hoop is missed on some frames.
+        self.jitter_px, self.parallax_sigma, self.drop = jitter_px, parallax_sigma, drop
+        self.rng = np.random.default_rng(seed)
+
+    def noisy(self, target):
+        if target is None or self.rng.random() < self.drop:
+            return None
+        n = lambda sigma: float(self.rng.normal(0.0, sigma)) if sigma else 0.0
+        target["center_px"] = [v + n(self.jitter_px) for v in target["center_px"]]
+        target["outer_px"] = [v + n(self.jitter_px) for v in target["outer_px"]]
+        target["size"] = 2 * max(target["outer_px"][2:]) / WIDTH
+        if target["parallax"] is not None:
+            target["parallax"] = [v + n(self.parallax_sigma) for v in target["parallax"]]
+        return target
+
+    def frame(self, t):
+        target = None
+        if self.hoop is not None:
+            R = q_to_R(self.plant.q)
+            camera = self.plant.p + R @ self.offset
+            found = render(camera, R, self.hoop, self.axis, self.focal)
+            hit = extract(found, (WIDTH, HEIGHT))
+            target = self.noisy(None if hit is None else hit.to_dict())
+        return dict(t=t, frame=[WIDTH, HEIGHT], network=True, tracks=[], hoop_target=target)
+
+    def poll(self):
+        now = self.clock.now
+        while self.next_frame <= now:
+            self.queue.append((self.next_frame + self.latency, self.frame(self.next_frame)))
+            self.next_frame += self.period
+        ready = [m for at, m in self.queue if at <= now]
+        self.queue = [(at, m) for at, m in self.queue if at > now]
+        return ready
+
+
+HOOP = (-0.55, 0.45, -RADIUS)  # standing on the floor (z = 0), axis along the tank
+
+
+def run_hoop(start=(-1.45, 0.42, -0.40), yaw_deg=8.0, hoop=HOOP, seconds=260, hold_seconds=230.0, camera=None,
+             plant_hydro=None, gyro_noise=0.002, yaw_drift_Nm=0.0, **plan):
+    """The mission through controlsd's Runtime and the plant. Returns (mission, plant, log lines, most thrusters,
+    radial offsets of the vehicle axis from the hoop axis while its centre was inside the band)."""
+    wiring = {"pi_motor": [3, 5, 6, 1, 4, 2], "polarity": [1, -1, 1, -1, 1, -1], "map_verified": True}
+    params = P.make_params({"motor": wiring, "hydro": {"net_buoyancy_N": 0.0}})
+    truth = P.make_params({"motor": wiring, "hydro": dict({"net_buoyancy_N": 0.0}, **(plant_hydro or {}))})
+    plant = Plant(truth, position=start, euler=(0.0, 0.0, math.radians(yaw_deg)))
+    clock = PlantClock(plant)
+    camera = HoopCamera(plant, clock, hoop, **(camera or {}))
+    crossing = []
+
+    def poll():
+        if hoop is not None and abs(plant.p[0] - hoop[0]) <= 0.055:
+            crossing.append(float(np.hypot(plant.p[1] - hoop[1], plant.p[2] - hoop[2])))
+        return camera.poll()
+
+    args = argparse.Namespace(mode="hoop", no_sonar=False, attitude_bandwidth=None, hold_height=None,
+                              hold_seconds=hold_seconds, start_delay=1.0, push_down=0.0, push_up=0.0,
+                              still_seconds=2.0, buoyancy=None, camera_focal=FOCAL, scan_lift=None,
+                              min_push=HoopPlan.min_push_N, yaw_sign=1.0, hoop_pass_speed=HoopPlan.pass_speed_m_s,
+                              vision_inbox=SimpleNamespace(poll=poll))
+    mission = controlsd.build_mission(params, args)
+    for key, value in plan.items():
+        setattr(mission.plan, key, value)
+    mission.bench_bias = plant.gyro_bias.copy()
+    pins = [Pin() for _ in range(6)]
+    output = MotorOutput(PlantLink(plant, params, pins, clock), pins, clock=clock)
+    log = io.StringIO()
+    imu = PlantImu(plant)
+    imu.read_motion = lambda: plant.imu(gyro_noise=gyro_noise)
+    plant.external_torque_b = np.array([0.0, 0.0, yaw_drift_Nm])  # a steady push that turns it, like the tank
+    runtime = Runtime(params, imu, output, mission, clock=clock, sleep=clock.sleep, log=log)
+    runtime.handle_command("arm", clock.now)
+    active = []
+    original = plant.set_percents
+
+    def watch(percents):
+        active.append(sum(1 for p in percents if p))
+        original(percents)
+
+    plant.set_percents = watch
+    with contextlib.redirect_stdout(io.StringIO()):
+        runtime.run(until=clock.now + seconds)
+    lines = [json.loads(line) for line in log.getvalue().splitlines()]
+    return mission, plant, lines, max(active), crossing
+
+
+def phases(lines):
+    seen = []
+    for line in lines:
+        if not seen or seen[-1] != line["hoop_phase"]:
+            seen.append(line["hoop_phase"])
+    return seen
+
+
+class ClosedLoopTest(unittest.TestCase):
+    def test_passes_through_from_a_rough_start(self):
+        mission, plant, lines, most, crossing = run_hoop()
+        order = phases(lines)
+        self.assertEqual(mission.mode, DONE, f"{mission.reason} | {order}")
+        for earlier, later in ((DESCEND, POINT), (POINT, LINE_UP), (LINE_UP, COMMIT), (COMMIT, BLIND)):
+            self.assertLess(order.index(earlier), order.index(later), order)
+        self.assertTrue(crossing, "never reached the hoop")
+        self.assertLess(max(crossing), 0.0128, f"radial offset in the band up to {max(crossing) * 1000:.1f} mm")
+        self.assertGreater(plant.p[0], HOOP[0] + 0.055 + 0.42 - 0.2)  # the stern is past the far rim
+        self.assertLessEqual(most, 3)
         self.assertEqual(lines[-1]["thrusters_pct"], [0.0] * 6)
-        self.assertTrue(all(sum(bool(pct) for pct in line["thrusters_pct"]) <= 3 for line in lines))
 
-    def test_oblique_view_moves_onto_axis_before_turning(self):
-        output = self.observe(1.0, axis=(0.64, 0.0, 0.77))
-        self.assertEqual(self.mission.mode, APPROACH)
-        self.assertEqual(self.mission.surge_sent, 0.0)
-        self.assertEqual(self.mission.yaw_sent, 0.0)
-        self.assertLess(output[5], 0.0)
+    def assert_passes(self, mission, lines, most, crossing):
+        self.assertEqual(mission.mode, DONE, f"{mission.reason} | {phases(lines)}")
+        self.assertIn(BLIND, phases(lines))
+        self.assertTrue(crossing, "never reached the hoop")
+        self.assertLess(max(crossing), 0.0128, f"radial offset in the band up to {max(crossing) * 1000:.1f} mm")
+        self.assertLessEqual(most, 3)
+
+    def test_launch_heading_off_the_axis_is_corrected_by_parallax(self):
+        # Facing the hoop from 0.2 m to port of its axis: the line of sight is about 12 deg off the axis.
+        mission, _, lines, most, crossing = run_hoop(start=(-1.45, 0.25, -0.40), yaw_deg=14.0)
+        self.assert_passes(mission, lines, most, crossing)
+        swayed = [line["sway_sent_N"] for line in lines if line["hoop_phase"] == LINE_UP and line["sway_sent_N"]]
+        self.assertTrue(swayed and max(swayed) > 0)  # to starboard, toward the axis line
+        committed = next(line for line in lines if line["hoop_phase"] == COMMIT)
+        # The gyro's heading starts at 0 at launch, 14 deg right of the axis: the axis is at -14 deg in it.
+        self.assertAlmostEqual(committed["axis_yaw_deg"], -14.0, delta=3.0)
+
+    def test_no_hoop_backs_up_twice_then_sweeps_wider_in_place(self):
+        mission, plant, lines, most, _ = run_hoop(hoop=None, seconds=230, hold_seconds=200.0)
+        order = phases(lines)
+        self.assertEqual(order.count(BACK_UP), 2, order)
+        backing = [line for line in lines if line["hoop_phase"] == BACK_UP]
+        self.assertTrue(all(line["surge_sent_N"] <= 0 for line in backing))
+        self.assertLess(plant.p[0], -1.45 - 0.2)  # it went backward along the launch heading
+        self.assertTrue(mission.wide)
+        self.assertGreater(max(line["scan_offset_deg"] for line in lines), 45)  # wider than the +-40 deg sweeps
+        self.assertEqual(order[-1], DONE)
+        self.assertLessEqual(most, 3)
+
+    def test_sinking_vehicle_learns_the_push_that_holds_height(self):
+        # On 2026-12-08 the vehicle sank while it swept. 0.1 N here; the blind pass has no height control.
+        mission, _, lines, most, crossing = run_hoop(plant_hydro=dict(net_buoyancy_N=-0.1))
+        self.assert_passes(mission, lines, most, crossing)
+        committed = next(line for line in lines if line["hoop_phase"] == COMMIT)
+        self.assertAlmostEqual(committed["height_trim_N"], -0.1, delta=0.015)  # 0.1 N up
+
+    def test_noisy_masks_and_missed_frames(self):
+        # 8 px of mask jitter (one prototype cell), noisy parallax, 30% of frames without a hoop, a slow sink.
+        mission, _, lines, most, crossing = run_hoop(
+            plant_hydro=dict(net_buoyancy_N=-0.02), camera=dict(jitter_px=8, parallax_sigma=.1, drop=.3))
+        self.assert_passes(mission, lines, most, crossing)
+
+    def test_wrong_focal_length(self):
+        # The mission assumes 1283 px (flat port); a dome would keep about 965 px, so every range is 33% long.
+        mission, _, lines, most, crossing = run_hoop(camera=dict(focal=965.0))
+        self.assert_passes(mission, lines, most, crossing)
+
+    def test_light_barely_damped_yaw_that_drifts(self):
+        # The statue tests' tank model from 2026-12-07 and 12-08.
+        mission, _, lines, most, crossing = run_hoop(
+            plant_hydro=dict(i_eff=[0.029, 0.070, 0.04], ang_drag_lin=[0.08, 0.12, 0.02],
+                             ang_drag_quad=[0.10, 0.18, 0.02]), gyro_noise=0.01, yaw_drift_Nm=0.002)
+        self.assert_passes(mission, lines, most, crossing)
 
 
 if __name__ == "__main__":
