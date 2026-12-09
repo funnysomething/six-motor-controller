@@ -1,1 +1,1 @@
-{"reviewed": true, "skip": true, "focal": 980.0, "statues": [], "hoops": [], "erase": [], "ignore": [], "regions": []}
+{"reviewed": true, "skip": true, "focal": 980.0, "statues": [], "hoops": [], "erase": [], "ignore": [], "regions": [{"name": "hoop_outside", "polygon": [[1273.8, 421.5], [1151.6, 552.0], [1066.7, 742.5], [1061.5, 954.8], [1277.9, 953.8]], "reflection": false}]}
