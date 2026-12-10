@@ -131,7 +131,7 @@ class StepTest(unittest.TestCase):
             self.feed(t, target_message(t))
         self.assertEqual(m.settled, 2)
 
-        self.feed(0.3, target_message(0.3, center=(640, 680), size=0.8, clipped=("bottom",)))
+        self.feed(0.3, target_message(0.3, center=(640, 680), size=0.6, clipped=("bottom",)))
         self.assertEqual(m.settled, 0)
         self.assertEqual(m.z, 0.0)
         self.assertEqual((m.heave_sent, m.sway_sent, m.surge_sent), (0.0, 0.0, 0.0))
@@ -160,7 +160,8 @@ class StepTest(unittest.TestCase):
         self.assertEqual(m.mode, COMMIT)
         self.feed(0.4, target_message(0.4, size=0.6))
         self.assertGreater(m.surge_sent, 0)
-        self.feed(0.5, target_message(0.5, size=0.95))
+        for t, size in ((0.5, 0.7), (0.6, 0.8), (0.7, 0.95)):  # growing as it closes in, not jumping
+            self.feed(t, target_message(t, size=size))
         self.assertEqual(m.mode, BLIND)
         until = m.blind_until
         self.feed(0.6, empty_message(0.6), Health())
@@ -219,23 +220,43 @@ class StepTest(unittest.TestCase):
         self.feed(0.2, target_message(0.2))
         self.assertAlmostEqual(m.sighting.elevation, 0.0)
 
-    def test_point_heave_is_symmetric_and_stops_ahead_of_level(self):
+    def test_height_from_point_on_is_lift_only(self):
+        m = self.mission
+        m.plan.buoyancy_N = -0.08  # --buoyancy -0.08: it sinks slowly
+        m.mode, m.mode_since = POINT, 0.0
+        above = (640, 480 - FOCAL * math.tan(math.radians(8)))  # the opening above: it is too low
+        below = (640, 480 + FOCAL * math.tan(math.radians(8)))  # the opening below: it is too high
+        self.feed(0.1, target_message(0.1, center=above, size=0.45))
+        lift = m._lift()
+        self.assertLess(lift, -0.08)  # more lift than the hold
+        self.assertGreaterEqual(lift, -m.plan.point_lift_N)
+        m.offset_t = None
+        self.feed(0.2, target_message(0.2, center=below, size=0.45))
+        self.assertEqual(m._lift(), 0.0)  # never down: it eases off and sinks
+        self.assertIsNone(m.heaving_since)  # no heave bursts: the turn keeps running
+        pushes = []
+        for i in range(40):  # level with the opening: the hold goes out as pulses between turning steps
+            t = 0.3 + 0.02 * i
+            self.feed(t, target_message(round(t, 2), size=0.45))
+            pushes.append(m.heave_sent)
+        self.assertTrue(any(pushes))
+        self.assertTrue(all(p <= 0 for p in pushes))
+
+    def test_a_jumping_sighting_is_ignored_until_it_repeats(self):
         m = self.mission
         m.mode, m.mode_since = POINT, 0.0
-        below, above = (640, 480 + FOCAL * math.tan(math.radians(8))), (640, 480 - FOCAL * math.tan(math.radians(8)))
-        self.feed(0.1, target_message(0.1, center=below, size=0.45))
-        down = m.heave  # the push asked for; under 0.3 N it goes out as pulses
-        self.assertGreater(down, 0)
-        self.assertLessEqual(down, m.plan.point_heave_N + 1e-9)
-        m.heaving_since, m.heave_rest_until, m.offset_t = None, 0.0, None
-        self.feed(0.2, target_message(0.2, center=above, size=0.45))
-        self.assertAlmostEqual(m.heave, -down, delta=0.01)  # the same push up as down
-        # Closing on level fast: the height predicted ahead is already past level, so the burst ends now
-        m.heaving_since, m.heave_sign = 0.2, 1.0
-        m.z, m.z_rate, m.offset_t = 0.03, -0.10, 0.2
-        self.feed(0.25, target_message(0.25, center=(640, 480 + FOCAL * math.tan(math.radians(3.5))), size=0.45))
-        self.assertIsNone(m.heaving_since)
-        self.assertEqual(m.heave_sent, 0.0)  # no burst: T1 and T2 turn instead
+        for t in (0.1, 0.2, 0.3):
+            self.feed(t, target_message(t, size=0.5))
+        goal = m.goal_yaw
+        self.feed(0.4, target_message(0.4, center=(1100, 480), size=1.4))  # a patch of wall as the opening
+        self.assertEqual(m.goal_yaw, goal)
+        self.assertEqual(m.sighting.fill, 0.5)
+        self.feed(0.5, target_message(0.5, size=0.52))  # the hoop again
+        self.assertAlmostEqual(m.sighting.fill, 0.52)
+        for t in (0.6, 0.7, 0.8):  # it really did move: three agreeing frames are taken
+            self.feed(t, target_message(t, center=(1100, 480), size=1.0))
+        self.assertAlmostEqual(m.sighting.fill, 1.0)
+        self.assertGreater(m.goal_yaw, goal)
 
     def test_a_crescent_gives_the_side_of_the_axis_not_the_distance(self):
         m = self.mission

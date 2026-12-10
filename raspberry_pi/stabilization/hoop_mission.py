@@ -10,15 +10,19 @@ centre, the outline's size and the rim parallax. It never uses the sonars. Phase
     SCAN      look ahead along the launch heading, then one sweep of +-40 deg around it.
     BACK_UP   the sweep saw nothing: reverse along the launch heading for backup_s (about 0.4 m) to
               see more of the tank, then SCAN again. After max_backups it sweeps +-60, +-120 deg in place.
-    POINT     turn to the opening and heave until it is centred; close in to the stand-off size, or back
-              off when nearer.
-    LINE_UP   at the stand-off, in millimetres: a PD loop on the height offset (heave on T3-T5) and one on
-              the distance off the axis line (sway on T6), in bursts, while the turn keeps the opening
-              centred. It also learns the push that holds height (the trim) for the blind pass.
-    COMMIT    forward on T1 and T2, turning to keep the opening centred (pure pursuit) and heaving only
-              when the height drifts past commit_z_start_m.
+    POINT     turn to the opening; close in to the stand-off size, or back off when nearer.
+    LINE_UP   at the stand-off, in millimetres: a PD loop on the distance off the axis line (sway on T6),
+              in bursts, while the turn keeps the opening centred. It also learns the push that holds
+              height (the trim).
+    COMMIT    forward on T1 and T2, turning to keep the opening centred (pure pursuit).
     BLIND     the hoop fills the frame: forward on the last heading for a time from the last range,
               then DONE. Camera gaps and the time limit do not stop it.
+
+From POINT on the mission never pushes down. The hoop stands on the floor and the vehicle sinks slowly by
+itself, so height is lift only (_lift): the push that holds height plus a PD term on the opening's height
+off level, clipped to between nothing and point_lift_N up, sent as heave pulses between the turning and
+forward pushes. Too high, it eases off and the vehicle sinks; below the opening's centre, it lifts gently.
+BLIND keeps the lift COMMIT last sent.
     BACK_OUT  the hoop was lost while close but before it filled the frame: reverse until it is back.
     LOST      lost from further away: hold the heading, then sweep around where it was.
 
@@ -89,10 +93,21 @@ class HoopPlan(ApproachPlan):
     # Camera angles are levelled with the roll and pitch at the frame's time: pitching 6 deg in a heave burst
     # moved the opening 6 deg in the image, which the old POINT heave chased (2026-12-09)
     level_sightings: bool = True
-    # POINT heave: PD on the levelled height offset, the same both ways, ending once the height predicted
-    # point_heave_lead_s ahead (the camera's 0.3 s delay plus coasting) is inside heave_stop_deg
-    point_heave_N: float = 0.25
-    point_heave_lead_s: float = 0.6
+    # POINT height: lift only, sent as heave pulses between the turning steps, so the turn never stops. The
+    # vehicle sinks slowly by itself: too high, the lift eases off and it sinks; too low, it lifts gently.
+    # Heave bursts of 0.25 N each way overshot by 10-12 deg, and with T1 and T2 off in a burst the heading
+    # coasted 10-25 deg past the opening; POINT took 33 s (2026-12-09 22:21).
+    point_lift_N: float = 0.15  # most lift, including the --buoyancy hold
+    point_kp_N_per_m: float = 1.5
+    point_kd_N_per_m_s: float = 3.0
+    # A frame whose hoop is over outlier_bearing_deg from the last outlier_window_s of sightings, or over
+    # outlier_size_ratio bigger or smaller than the last one, is ignored unless outlier_confirm frames in a row agree with each
+    # other. The retrained model marked patches of the blue wall as the opening at 1-1.9 frame widths, and
+    # each one moved the heading goal by up to 23 deg (2026-12-09 22:21).
+    outlier_bearing_deg: float = 12.0
+    outlier_size_ratio: float = 1.5
+    outlier_window_s: float = 1.0
+    outlier_confirm: int = 3
     # Band-only frames in LINE_UP and COMMIT: a crescent's centre lies 10-15 deg off the opening, so they do
     # not move the heading goal. No opening for this long backs out to see the whole hoop.
     opening_wait_s: float = 2.0
@@ -108,15 +123,7 @@ class HoopPlan(ApproachPlan):
     # Stand-off tolerances are measured at the hoop. COMMIT continues to track the opening as it closes in.
     aim_deg: float = 4.0
     lineup_rate_dps: float = 4.0
-    z_kp_N_per_m: float = 4.0  # heave: PD on the opening's height off the camera axis
-    z_kd_N_per_m_s: float = 3.0
-    # A burst starts at the ready tolerance: a larger start would leave a band where the vehicle neither
-    # corrects nor counts as ready, and the line-up would never end.
     z_ready_m: float = 0.008
-    z_start_m: float = 0.008
-    z_stop_m: float = 0.004
-    commit_z_start_m: float = 0.010  # a heave burst stops the forward push: only for a clear height error
-    fine_heave_N: float = 0.25
     # A vehicle that sinks or floats drifts off the hoop's height during the blind pass, when T1 and T2 push
     # and heave cannot run with them: with the model's 4 N per m/s of vertical drag, every 0.001 N of error
     # drifts it 2.5 mm in 10 s. So the trim, the push that holds height, goes out as short heave pulses
@@ -253,7 +260,10 @@ class HoopMission(StatueApproach):
         self.axis_samples = deque()  # (frame time, axis heading estimate)
         self.tilts = deque()  # (time, roll, pitch), for levelling camera angles at the frame's time
         self.opening_at = None  # control time of the last frame with the opening in it
-        self.heave_sign = 1.0  # side of level the current POINT heave burst started on: + below
+        self.hold_override = None  # POINT to BLIND: the push (+ down) _horizontal pulses in place of the hold
+        self.blind_hold = None  # the lift COMMIT last sent, kept through BLIND
+        self.recent = deque()  # (frame time, hoop heading, fill) of accepted sightings
+        self.outliers = []  # rejected sightings in a row, the same form
         self.counted_t = None
         self.settled = 0  # distinct frames meeting the current phase's exit test
         self.backups = 0
@@ -309,6 +319,8 @@ class HoopMission(StatueApproach):
         if sighting is None:
             return
         sighting = self._level(sighting)
+        if not self._plausible(sighting):
+            return
         self.sighting = sighting
         close = self.mode in (LINE_UP, COMMIT)
         if sighting.has_opening:
@@ -322,6 +334,38 @@ class HoopMission(StatueApproach):
             self._update_offsets(sighting)
         if self.mode in (SCAN, LOST, BACK_UP) and sum(self.seen) >= self.plan.confirm_frames:
             self._enter_point(now, f"hoop seen at {math.degrees(sighting.bearing):+.0f} deg: pointing at it")
+
+    def _plausible(self, s):
+        """False for a frame whose hoop jumps away from the last second's sightings in heading or size.
+
+        A run of outlier_confirm rejected frames that agree with each other is taken as the hoop having
+        really moved, and restarts the history from them.
+        """
+        plan = self.plan
+        entry = (s.t, wrap_pi(self._yaw_at(s.t) + s.bearing), max(s.fill, 1e-3))
+        while self.recent and s.t - self.recent[0][0] > plan.outlier_window_s:
+            self.recent.popleft()
+
+        def agrees(ref):
+            ratio = entry[2] / ref[2]
+            return (abs(wrap_pi(entry[1] - ref[1])) <= math.radians(plan.outlier_bearing_deg)
+                    and 1 / plan.outlier_size_ratio <= ratio <= plan.outlier_size_ratio)
+
+        if not self.recent:
+            ok = True
+        else:
+            heading = math.atan2(sum(math.sin(r[1]) for r in self.recent), sum(math.cos(r[1]) for r in self.recent))
+            ok = agrees((0.0, heading, self.recent[-1][2]))  # size against the last frame: it grows closing in
+        if not ok:
+            if self.outliers and not agrees(self.outliers[-1]):
+                self.outliers = []
+            self.outliers.append(entry)
+            if len(self.outliers) < plan.outlier_confirm:
+                return False
+            self.recent = deque(self.outliers[:-1])
+        self.outliers = []
+        self.recent.append(entry)
+        return True
 
     def _remember_heading(self, now):
         super()._remember_heading(now)
@@ -541,7 +585,8 @@ class HoopMission(StatueApproach):
         sent as heave pulses in between: T1 and T2 cannot run with T3-T5 under the 3-thruster limit, so a
         steady push mixed in with them would be cut. Every phase's turning steps come through here."""
         self.sway_sent = 0.0
-        hold = self.plan.buoyancy_N + self.trim_N
+        hold = self.plan.buoyancy_N + self.trim_N if self.hold_override is None else self.hold_override
+        self.hold_override = None
         if hold:
             pulse = self.trim_pulse(now, hold)
             if pulse:
@@ -556,33 +601,6 @@ class HoopMission(StatueApproach):
     def _vertical(self, now, down_N):
         self.sway_sent = 0.0
         return super()._vertical(now, down_N)
-
-    def _heave(self, now, s, start_deg, stop_deg):
-        """A heave burst toward level with the opening, or None.
-
-        PD on the filtered, levelled height offset z, the same push up and down, at most point_heave_N.
-        It ends once z predicted point_heave_lead_s ahead is within stop_deg of level or past it: the
-        camera reports 0.3 s late, and a burst that ran until the image showed level coasted 8-10 cm past
-        it in the 2026-12-09 run.
-        """
-        plan = self.plan
-        if self.z is None:
-            return None
-        heading_ok = abs(wrap_pi(self.goal_yaw - self.stab.attitude.yaw)) < math.radians(2 * plan.align_deg)
-        if (self.heaving_since is None and heading_ok and now >= self.heave_rest_until
-                and abs(s.elevation) > math.radians(start_deg)):
-            self.heaving_since, self.heave_sign = now, math.copysign(1.0, self.z)
-        if self.heaving_since is None:
-            return None
-        ahead = self.z + self.z_rate * plan.point_heave_lead_s
-        if (ahead * self.heave_sign < s.range_m * math.tan(math.radians(stop_deg))
-                or now - self.heaving_since > plan.heave_max_s):
-            self.heaving_since = None
-            self.heave_rest_until = now + plan.heave_rest_s  # T1 and T2 put the heading right; the vehicle settles
-            return None
-        force = plan.z_kp_N_per_m * self.z + plan.z_kd_N_per_m_s * self.z_rate + self.trim_N  # + down
-        self.surge_pulse.reset()
-        return self._vertical(now, float(np.clip(force, -plan.point_heave_N, plan.point_heave_N)))
 
     def _close_and_centred(self, s, error):
         """A close hoop with the opening near the heading and level: close enough to commit without a line-up."""
@@ -640,6 +658,11 @@ class HoopMission(StatueApproach):
                 self._scan_from_launch(now, f"backed up; sweeping again (set {self.sweeps_done + 1})", 0.0)
                 return self._horizontal(now, 0.0, 0.0)
             return self._horizontal(now, self._heading_rate(self.launch_yaw), -plan.backup_N)
+        self.hold_override = None
+        if self.mode in (POINT, LINE_UP, COMMIT):
+            self.hold_override = self._lift()
+        elif self.mode == BLIND and self.blind_hold is not None:
+            self.hold_override = self.blind_hold
         if self.mode == BLIND:
             if now >= self.blind_until:
                 self._enter(DONE, now, "through the hoop: blind pass finished on the timer")
@@ -689,9 +712,6 @@ class HoopMission(StatueApproach):
 
     def _point(self, now, yaw, s):
         plan = self.plan
-        heave = self._heave(now, s, plan.heave_start_deg, plan.heave_stop_deg)
-        if heave is not None:
-            return heave
         error = wrap_pi(self.goal_yaw - yaw)
         steady = not self.braking and abs(self.rate) < math.radians(plan.surge_max_rate_dps)
         pointing = abs(error) < math.radians(plan.align_deg) and steady
@@ -708,6 +728,16 @@ class HoopMission(StatueApproach):
             else:
                 self._enter(LINE_UP, now, "pointing at the opening at the stand-off: lining up with the axis")
         return self._horizontal(now, self._heading_rate(self.goal_yaw), surge)
+
+    def _lift(self):
+        """Vertical push from POINT on, + down: the height hold plus PD on the offset, never down, at most
+        point_lift_N up."""
+        plan = self.plan
+        hold = plan.buoyancy_N + self.trim_N
+        if self.z is None:
+            return min(hold, 0.0)
+        push = hold + plan.point_kp_N_per_m * self.z + plan.point_kd_N_per_m_s * self.z_rate
+        return float(np.clip(push, -plan.point_lift_N, 0.0))
 
     def line_error(self):
         """Line of sight minus axis heading, rad: + when the vehicle sits to port of the axis line."""
@@ -755,12 +785,6 @@ class HoopMission(StatueApproach):
             return abs(offset) > stop or abs(rate) > self.plan.settle_m_s
         return abs(offset) > start
 
-    def _fine_heave(self, now):
-        plan = self.plan
-        force = (plan.z_kp_N_per_m * self.z + plan.z_kd_N_per_m_s * self.z_rate  # + down: the opening is below
-                 + self.trim_N)
-        return self._vertical(now, float(np.clip(force, -plan.fine_heave_N, plan.fine_heave_N)))
-
     def _fine_sway(self, now):
         plan = self.plan
         force = -(plan.y_kp_N_per_m * self.y + plan.y_kd_N_per_m_s * self.y_rate)  # toward the axis line
@@ -785,14 +809,9 @@ class HoopMission(StatueApproach):
             self.surge_pulse.reset()
             return self._horizontal(now, self._heading_rate(self.goal_yaw), 0.0)
 
-        wants = [axis for axis, ok in (
-            ("heave", self._wants("heave", self.z, self.z_rate, plan.z_start_m, plan.z_stop_m)),
-            ("sway", self._wants("sway", self.y, self.y_rate, plan.y_start_m, plan.y_stop_m))) if ok]
-        axis = self._burst(now, wants)
-        if axis is not None:
+        wants = ["sway"] if self._wants("sway", self.y, self.y_rate, plan.y_start_m, plan.y_stop_m) else []
+        if self._burst(now, wants) is not None:
             self._count(False)
-            if axis == "heave":
-                return self._fine_heave(now)
             return self._fine_sway(now)
         error = wrap_pi(self.goal_yaw - yaw)
         pointing = (abs(error) < math.radians(plan.aim_deg) and not self.braking
@@ -825,11 +844,6 @@ class HoopMission(StatueApproach):
                 return self._start_blind(now, f"hoop at {s.fill:.0%} of the frame with no opening in view: blind pass")
             self._enter(BACK_OUT, now, f"no opening for {plan.opening_wait_s:g} s: backing out to see all of it")
             return self._horizontal(now, self._heading_rate(self.goal_yaw), -plan.backup_N)
-        wants = []
-        if s.has_opening and self._wants("heave", self.z, self.z_rate, plan.commit_z_start_m, plan.z_stop_m):
-            wants = ["heave"]
-        if self._burst(now, wants) == "heave":
-            return self._fine_heave(now)
         error = wrap_pi(self.goal_yaw - yaw)
         surge = plan.commit_N * min(1.0, max(0.0, 2.0 - 2.0 * abs(error) / math.radians(plan.align_deg)))
         return self._horizontal(now, self._heading_rate(self.goal_yaw), surge)
@@ -837,6 +851,7 @@ class HoopMission(StatueApproach):
     def _start_blind(self, now, reason):
         s, plan = self.sighting, self.plan
         self.blind_yaw = self.goal_yaw
+        self.blind_hold = self._lift()
         self.blind_until = now + (s.range_m + plan.rear_clearance_m) / plan.pass_speed_m_s
         self.heaving_since = None
         self._enter(BLIND, now, reason + f" for {self.blind_until - now:.1f} s")
