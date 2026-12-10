@@ -123,6 +123,14 @@ class HoopPlan(ApproachPlan):
     commit_close_size: float = 0.55
     commit_close_deg: float = 6.0
     commit_close_y_m: float = 0.03  # 2026-12-09 22:49: committing close without a line-up clipped the side
+    # Backing off to the stand-off in POINT that does not shrink the hoop by blocked_shrink within
+    # blocked_after_s means a wall is behind: the current distance becomes the stand-off and it stops
+    # reversing (2026-12-09 23:41: 70 s of 0.20 N reverse against the back wall, the hoop at 66-71%)
+    blocked_after_s: float = 5.0
+    blocked_shrink: float = 0.92
+    # A clipped opening still gives the height offset's direction: clipped at the top, the opening is at
+    # least clipped_offset_m above; at the bottom, below
+    clipped_offset_m: float = 0.02
     # POINT past this long commits at twice the ready tolerances
     point_patience_s: float = 20.0
     heading_deadband_deg: float = 0.5  # pure pursuit: 1.5 deg would be 10 mm at 0.4 m
@@ -244,6 +252,8 @@ class HoopMission(StatueApproach):
         self.sway_pulse = Pulser(p.min_push_N, p.pulse_s)
         self.sway_sent = 0.0
         self.sway_cmd = 0.0  # N, + starboard: POINT's sway for the next _horizontal step
+        self.reverse_since = None  # (time, fill) when POINT started backing off to the stand-off
+        self.standoff_high = None  # the stand-off's upper size once a wall blocks backing off, or None
         self.wide = False  # sweeping with final_sweep_deg
         self.trim_pulse = Pulser(3 * p.min_push_N, p.pulse_s)  # T3-T5
         self.offset_t = None
@@ -304,6 +314,8 @@ class HoopMission(StatueApproach):
             self._add_axis_sample(sighting)
         if opening_visible or (self.mode == COMMIT and sighting.has_opening) or self.mode != POINT:
             self._update_offsets(sighting)
+        elif sighting.has_opening:
+            self._update_height_from_clipped(sighting)
         if self.mode in (SCAN, LOST, BACK_UP) and sum(self.seen) >= self.plan.confirm_frames:
             self._enter_point(now, f"hoop seen at {math.degrees(sighting.bearing):+.0f} deg: pointing at it")
 
@@ -414,6 +426,25 @@ class HoopMission(StatueApproach):
                 self.y, self.y_rate = self._alpha_beta(self.y, self.y_rate, y, dt)
         self.offset_t = s.t
 
+    def _update_height_from_clipped(self, s):
+        """The height offset from a clipped opening: its visible centre, pushed past level toward the clipped
+        edge, since the hidden part lies beyond it. Clipped at both top and bottom says nothing."""
+        plan = self.plan
+        edges = set(s.clipped)
+        if {"top", "bottom"} <= edges:
+            return
+        z = s.range_m * math.tan(s.elevation)
+        if "top" in edges:
+            z = min(z, -plan.clipped_offset_m)
+        elif "bottom" in edges:
+            z = max(z, plan.clipped_offset_m)
+        dt = None if self.offset_t is None else s.t - self.offset_t
+        if self.z is None or dt is None or not 0 < dt <= plan.max_offset_gap_s:
+            self.z, self.z_rate = z, 0.0
+        else:
+            self.z, self.z_rate = self._alpha_beta(self.z, self.z_rate, z, dt)
+        self.offset_t = s.t
+
     def _alpha_beta(self, value, rate, measured, dt):
         predicted = value + rate * dt
         residual = measured - predicted
@@ -433,6 +464,7 @@ class HoopMission(StatueApproach):
 
     def _enter_point(self, now, reason):
         self.settled, self.counted_t = 0, None
+        self.reverse_since = self.standoff_high = None
         self.heaving_since = None
         self._enter(POINT, now, reason)
 
@@ -557,7 +589,7 @@ class HoopMission(StatueApproach):
             return self._horizontal(now, self._heading_rate(self.blind_yaw), plan.commit_N)
         s = self.sighting
         if self.mode == BACK_OUT:
-            if (self._fresh(now) and s.t > self.mode_since and s.fill <= plan.standoff_size[1]
+            if (self._fresh(now) and s.t > self.mode_since and s.fill <= self._standoff()[1]
                     and s.has_opening and not s.clipped):
                 self._enter_point(now, "hoop back in view: pointing at it")
             elif elapsed >= plan.back_out_s:
@@ -582,14 +614,19 @@ class HoopMission(StatueApproach):
                 and (self.y is None or abs(self.y) < plan.commit_close_y_m)):
             return self._start_blind(now, f"hoop lost at {s.fill:.0%} of the frame, level with the opening: "
                                           f"blind pass on its heading")
-        if s is not None and s.fill >= plan.standoff_size[1] and self.mode in (POINT, COMMIT):
+        if (s is not None and s.fill >= plan.standoff_size[1] and self.mode in (POINT, COMMIT)
+                and self.standoff_high is None):  # not back into the wall that blocked backing off
             self._enter(BACK_OUT, now, "hoop lost while close: backing out to see all of it")
             return self._horizontal(now, hold, -plan.backup_N)
         self._enter(LOST, now, "hoop out of view: holding heading")
         return self._horizontal(now, hold, 0.0)
 
-    def _range_surge(self, size, pointing, toward_N):
+    def _standoff(self):
         low, high = self.plan.standoff_size
+        return low, high if self.standoff_high is None else max(high, self.standoff_high)
+
+    def _range_surge(self, size, pointing, toward_N):
+        low, high = self._standoff()
         if size > high:
             return -self.plan.range_N
         if size < low and pointing:
@@ -610,17 +647,17 @@ class HoopMission(StatueApproach):
                 self._enter(BACK_OUT, now, f"no opening for {plan.opening_wait_s:g} s: backing out to see all of it")
                 return self._horizontal(now, self._heading_rate(self.goal_yaw), -plan.backup_N)
             self._count(False)
-            return self._horizontal(now, self._heading_rate(self.goal_yaw), self._range_surge(s.fill, False, 0.0))
+            return self._horizontal(now, self._heading_rate(self.goal_yaw), self._hold_range(now, s, False, 0.0))
         steady = not self.braking and abs(self.rate) < math.radians(plan.surge_max_rate_dps)
-        surge = self._range_surge(s.fill, abs(error) < math.radians(plan.align_deg) and steady,
-                                  plan.approach_N * min(1.0, 2.0 - 2.0 * abs(error) / math.radians(plan.align_deg)))
+        surge = self._hold_range(now, s, abs(error) < math.radians(plan.align_deg) and steady,
+                                 plan.approach_N * min(1.0, 2.0 - 2.0 * abs(error) / math.radians(plan.align_deg)))
         if self.y is not None and abs(error) < math.radians(plan.sway_heading_deg) and abs(self.y) > plan.y_deadband_m:
             sway = -(plan.y_kp_N_per_m * self.y + plan.y_kd_N_per_m_s * self.y_rate)  # toward the axis line
             self.sway_cmd = float(np.clip(sway, -plan.point_sway_N, plan.point_sway_N))
         pointing = (abs(error) < math.radians(plan.aim_deg) and not self.braking
                     and abs(self.rate) < math.radians(plan.lineup_rate_dps)
                     and abs(s.elevation) < math.radians(plan.point_deg))
-        at_standoff = plan.standoff_size[0] * 0.8 <= s.fill <= plan.standoff_size[1] * 1.2
+        at_standoff = self._standoff()[0] * 0.8 <= s.fill <= self._standoff()[1] * 1.2
         if now - self.mode_since > plan.point_patience_s:
             on_axis = self.y is None or abs(self.y) < 2 * plan.y_ready_m
         else:
@@ -635,6 +672,24 @@ class HoopMission(StatueApproach):
             return self._commit_now(now, (f"close ({s.fill:.0%} of the frame) and centred on the opening" if close
                                           else "pointed, level and on the axis line at the stand-off") + offset)
         return self._horizontal(now, self._heading_rate(self.goal_yaw), surge)
+
+    def _hold_range(self, now, s, pointing, toward_N):
+        """POINT's forward or reverse push for the stand-off. Reversing for blocked_after_s without the hoop
+        shrinking means a wall is behind: the current size becomes the stand-off and it stops reversing."""
+        plan = self.plan
+        surge = self._range_surge(s.fill, pointing, toward_N)
+        if surge >= 0:
+            self.reverse_since = None
+            return surge
+        if self.reverse_since is None:
+            self.reverse_since = (now, s.fill)
+        elif now - self.reverse_since[0] > plan.blocked_after_s and s.fill > self.reverse_since[1] * plan.blocked_shrink:
+            self.standoff_high = s.fill * 1.05
+            self.reverse_since = None
+            print(f"POINT: backing off for {plan.blocked_after_s:g} s left the hoop at {s.fill:.0%} of the frame: "
+                  f"a wall behind; holding this distance as the stand-off", flush=True)
+            return 0.0
+        return surge
 
     def _commit_now(self, now, reason):
         self.settled, self.counted_t = 0, None

@@ -131,7 +131,7 @@ class StepTest(unittest.TestCase):
         self.assertEqual(m.settled, 2)
         self.feed(0.3, target_message(0.3, center=(640, 680), size=0.6, clipped=("bottom",)))
         self.assertEqual(m.settled, 0)
-        self.assertEqual(m.z, 0.0)  # a clipped opening does not move the offsets
+        self.assertGreaterEqual(m.z, m.plan.clipped_offset_m * m.plan.offset_alpha)  # clipped at the bottom: below
         self.assertEqual((m.heave_sent, m.sway_sent), (0.0, 0.0))
         self.assertLessEqual(m.surge_sent, 0.0)  # at most backing off to the stand-off
         self.feed(0.4, target_message(0.4))
@@ -259,6 +259,22 @@ class StepTest(unittest.TestCase):
         m.height_i = -0.05  # a sinking one: no lift
         m.mode = BLIND
         self.assertEqual(m._height_push(1.1), 0.0)
+
+    def test_backing_off_against_a_wall_stops_and_keeps_the_distance(self):
+        m = self.mission
+        m.mode, m.mode_since = POINT, 0.0
+        for i in range(80):  # 0.67 of the frame, clipped at the top, and it does not shrink: a wall behind
+            t = round(0.1 + 0.1 * i, 2)
+            self.feed(t, target_message(t, center=(640, 300), size=0.67, clipped=("top",), parallax=None))
+        self.assertGreaterEqual(m.surge_sent, 0.0)  # no longer reversing
+        self.assertIsNotNone(m.standoff_high)
+        self.assertEqual(m.mode, POINT)
+        self.assertLess(m.z, 0)  # clipped at the top: the opening is above, so it rises
+        self.assertLess(m._height_push(8.2), 0)
+        m.sighting = None
+        self.feed(9.0, empty_message(9.0))
+        self.feed(11.0, empty_message(11.0))
+        self.assertNotEqual(m.mode, "BACK_OUT")  # not back into the same wall
 
     def test_a_jumping_sighting_is_ignored_until_it_repeats(self):
         m = self.mission
