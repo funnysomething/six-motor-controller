@@ -67,9 +67,11 @@ class ReturnPlan:
     turn_rate_dps: float = 8.0  # the hoop mission's turn rate
     turn_done_deg: float = 4.0  # heading within this and the turn stopped: the turn is done
     turn_max_s: float = 45.0  # 180 deg at 8 deg/s is 23 s
-    return_N: float = 0.25  # reverse on the way back: about 0.07 m/s
+    # Reverse on the way back, T1 and T2 together: about 0.22 m/s by the drag model (1.5 v + 10 v^2 N), at
+    # about 54% PWM on each, under their 90% cap. It was 0.25 N, about 0.07 m/s, before 2026-12-10.
+    return_N: float = 0.8
     return_s: float = None  # fixed return time; None: dead reckoning
-    return_max_s: float = 45.0  # most of the 2.13 m tank at 0.07 m/s
+    return_max_s: float = 30.0  # most of the 2.13 m tank even at half the expected speed
     max_return_m: float = 1.7  # the odometer never asks for more than this: the tank is 2.13 m long
     speed_per_N: float = 0.34  # m/s per newton of forward push: pass_speed_m_s / commit_N
     reverse_speed_per_N: float = 0.29  # in reverse: the hoop back-up's 0.1 m/s at 0.35 N; untimed

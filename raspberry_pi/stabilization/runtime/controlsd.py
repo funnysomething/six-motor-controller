@@ -214,7 +214,8 @@ class Runtime:
             dir_high=[int(bool(out.value)) for out in getattr(self.output, "outputs", ())] or None,
             pi_motor=list(self.params["motor"]["pi_motor"]),
             water_scale=list(self.params["motor"]["water_scale"]),
-            max_percent=self.stab.params["motor"]["max_percent"])
+            max_percent=self.stab.params["motor"]["max_percent"],
+            thruster_max_percent=P.thruster_caps(self.stab.params))
         if hasattr(mission, "setpoints"):
             snapshot.update(manual_pct=list(mission.setpoints), run_seconds=mission.run_seconds)
         if hasattr(mission, "log_fields"):
@@ -366,6 +367,8 @@ def build_mission(params, args):
             return HoopMission(stab, args.vision_inbox, hoop)
         back = ReturnPlan(testudo_heading_deg=args.testudo_heading, return_s=args.return_seconds,
                           speed_per_N=hoop.pass_speed_m_s / hoop.commit_N)
+        if args.return_push is not None:
+            back.return_N = args.return_push
         for name, field in (("return_climb_seconds", "climb_s"), ("return_climb", "climb_N"),
                             ("surface_lift", "surface_N")):
             if getattr(args, name, None) is not None:
@@ -643,6 +646,9 @@ def main(argv=None):
     parser.add_argument("--return-climb", type=float,
                         help=f"hoop-statue mode: upward push in newtons while climbing, on top of the push that "
                              f"held height in the hoop leg (default {ReturnPlan.climb_N:g})")
+    parser.add_argument("--return-push", type=float,
+                        help=f"hoop-statue mode: reverse push in newtons on T1 and T2 together while backing up "
+                             f"to the start (default {ReturnPlan.return_N:g}, about 0.22 m/s)")
     parser.add_argument("--surface-lift", type=float,
                         help=f"hoop-statue mode: upward push in newtons on top of the hold after the climb, to "
                              f"stay near the surface while backing up to the start (default "
@@ -690,10 +696,10 @@ def main(argv=None):
     if args.buoyancy is not None and args.mode not in ("height",) + CAMERA_MODES:
         parser.error("--buoyancy needs --mode height, statue, hoop or hoop-statue")
     if args.mode != "hoop-statue" and any(getattr(args, name) is not None for name in (
-            "testudo_heading", "return_seconds", "return_climb_seconds", "return_climb", "surface_lift",
+            "testudo_heading", "return_seconds", "return_climb_seconds", "return_climb", "surface_lift", "return_push",
             "statue_seconds")):
         parser.error("--testudo-heading, --return-seconds, --return-climb-seconds, --return-climb, "
-                     "--surface-lift and --statue-seconds need --mode hoop-statue")
+                     "--return-push, --surface-lift and --statue-seconds need --mode hoop-statue")
     if args.mode == "hoop-statue":
         args.testudo_heading = 0.0 if args.testudo_heading is None else args.testudo_heading
         args.statue_seconds = 300.0 if args.statue_seconds is None else args.statue_seconds
@@ -705,6 +711,8 @@ def main(argv=None):
             parser.error("--return-climb-seconds must be 0-30 s")
         if args.return_climb is not None and not 0 <= args.return_climb <= 0.30:
             parser.error("--return-climb must be 0-0.30 N")
+        if args.return_push is not None and not 0.1 <= args.return_push <= 1.5:
+            parser.error("--return-push must be 0.1-1.5 N")
         if args.surface_lift is not None and not 0 <= args.surface_lift <= 0.10:
             parser.error("--surface-lift must be 0-0.10 N")
         if not 10 <= args.statue_seconds <= 600:
@@ -794,7 +802,9 @@ def main(argv=None):
     if max_percent is not None:
         # One cap for the planner and the output layer, for this run only.
         params["motor"]["max_percent"] = max_percent
+        params["motor"]["thruster_max_percent"] = [min(cap, max_percent) for cap in P.thruster_caps(params)]
         print(f"Motor cap {max_percent:.0f}% PWM for this run")
+    print("PWM caps T1-T6: " + ", ".join(f"{cap:.0f}%" for cap in P.thruster_caps(params)), flush=True)
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
@@ -892,7 +902,7 @@ def main(argv=None):
             for pin in mc.DIRECTION_PINS:
                 outputs.append(make_output(pin, initial_value=False))
             output = MotorOutput(link, outputs, pause_s=params["motor"]["reversal_s"],
-                                 max_percent=params["motor"]["max_percent"])
+                                 max_percent=to_pi_order(P.thruster_caps(params), params))
             output.enabled = not args.dry_run
             imu = FastImu(bus)
             for group, error in imu.optional_error.items():

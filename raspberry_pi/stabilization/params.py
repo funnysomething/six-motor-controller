@@ -61,6 +61,9 @@ DEFAULTS = {
         # PWM ceiling for every motor, in percent. The controller plans within
         # it and the output layer clamps to it.
         "max_percent": 50.0,
+        # Per-thruster PWM ceiling, T1..T6; null takes max_percent. T1 and T2, forward and back, run to 90%
+        # since 2026-12-10. --max-percent on a run caps these too.
+        "thruster_max_percent": [90.0, 90.0, None, None, None, None],
         "reverse_ratio": 0.8,
         "deadband_pct": 8.0,
         "tau_s": 0.12,
@@ -105,6 +108,13 @@ DEFAULTS = {
 }
 
 BUOYANCY_TARGET_N = (0.4, 0.8)
+
+
+def thruster_caps(params):
+    """PWM ceiling per thruster, T1..T6: motor.thruster_max_percent, or motor.max_percent where it is null."""
+    motor = params["motor"]
+    caps = motor.get("thruster_max_percent") or [None] * 6
+    return [float(motor["max_percent"] if cap is None else cap) for cap in caps]
 
 
 def ballast_target(params):
@@ -184,6 +194,9 @@ def validate(params):
         raise ValueError("control.max_active_thrusters must be 1-6")
     if not 10 <= params["motor"]["max_percent"] <= 100:
         raise ValueError("motor.max_percent must be 10-100")
+    caps = params["motor"].get("thruster_max_percent")
+    if caps is not None and (len(caps) != 6 or any(c is not None and not 10 <= c <= 100 for c in caps)):
+        raise ValueError("motor.thruster_max_percent needs six values, each 10-100 or null")
     if sorted(params["sonar"]["esp32_sensor"]) != [1, 2, 3]:
         raise ValueError("sonar.esp32_sensor must use each ESP32 sensor 1-3 exactly once")
     if params["hydro"]["mass_kg"] <= 0:

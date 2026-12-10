@@ -109,13 +109,16 @@ class ThrustMap:
 
 
 def thrust_maps(params):
+    from .params import thruster_caps
+
     motor = params["motor"]
+    caps = thruster_caps(params)
     maps = []
     for i, thruster in enumerate(params["thrusters"]):
         maps.append(ThrustMap(motor["max_forward_N"], motor["reverse_ratio"], motor["deadband_pct"],
                               thruster["forward_sign"], motor["polarity"][i], motor["water_scale"][i],
                               thruster.get("forward_table"), thruster.get("reverse_table"),
-                              motor["max_percent"], motor["reverse_scale"][i]))
+                              caps[i], motor["reverse_scale"][i]))
     return maps
 
 
