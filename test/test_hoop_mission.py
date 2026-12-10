@@ -17,7 +17,7 @@ import numpy as np
 
 from raspberry_pi.stabilization import params as P
 from raspberry_pi.stabilization.control import Stabilizer
-from raspberry_pi.stabilization.hoop_mission import (BACK_UP, BLIND, COMMIT, DESCEND, LINE_UP, POINT, HoopMission,
+from raspberry_pi.stabilization.hoop_mission import (BACK_UP, BLIND, COMMIT, DESCEND, POINT, HoopMission,
                                                      HoopPlan, parse_target)
 from raspberry_pi.stabilization.mathutil import q_from_euler, q_to_R
 from raspberry_pi.stabilization.plant import Plant
@@ -113,7 +113,7 @@ class StepTest(unittest.TestCase):
 
     def test_consistent_parallax_can_correct_a_large_launch_heading_error(self):
         m = self.mission
-        m.mode = LINE_UP
+        m.mode = POINT
         m.launch_yaw = m.axis_yaw = math.radians(75)
         self.feed(0.1, target_message(0.1, parallax=None))
         self.assertIsNone(m.y)
@@ -123,38 +123,43 @@ class StepTest(unittest.TestCase):
         self.assertAlmostEqual(m.axis_yaw, 0.0)
         self.assertAlmostEqual(m.y, 0.0)
 
-    def test_clipped_opening_breaks_lineup_confirmation_and_stops_translation(self):
+    def test_clipped_opening_breaks_the_confirmation_and_stops_the_sway(self):
         m = self.mission
-        m.mode = LINE_UP
-        m.trim_log.extend([(-3.0, 0.0), (0.0, 0.0)])
+        m.mode, m.mode_since = POINT, 0.0
         for t in (0.1, 0.2):
             self.feed(t, target_message(t))
         self.assertEqual(m.settled, 2)
-
         self.feed(0.3, target_message(0.3, center=(640, 680), size=0.6, clipped=("bottom",)))
         self.assertEqual(m.settled, 0)
-        self.assertEqual(m.z, 0.0)
-        self.assertEqual((m.heave_sent, m.sway_sent, m.surge_sent), (0.0, 0.0, 0.0))
+        self.assertEqual(m.z, 0.0)  # a clipped opening does not move the offsets
+        self.assertEqual((m.heave_sent, m.sway_sent), (0.0, 0.0))
+        self.assertLessEqual(m.surge_sent, 0.0)  # at most backing off to the stand-off
         self.feed(0.4, target_message(0.4))
-        self.assertEqual(m.mode, LINE_UP)
+        self.assertEqual(m.mode, POINT)
 
-    def test_sway_goes_toward_the_axis_line(self):
+    def test_sway_toward_the_axis_line_runs_with_the_turn(self):
         m = self.mission
-        m.mode, m.mode_since = LINE_UP, 0.0
+        m.mode, m.mode_since = POINT, 0.0
         m.axis_yaw = math.radians(10)  # the axis is 10 deg to starboard of the line of sight
         m.stab.attitude.q = q_from_euler(0.0, 0.0, 0.0)
-        output = self.feed(0.1, target_message(0.1, size=0.5))
+        sways, t6, turned = [], [], []
+        for i in range(30):
+            t = round(0.1 + 0.02 * i, 2)
+            output = self.feed(t, target_message(t, size=0.5, parallax=None))  # the axis stays where set
+            sways.append(m.sway_sent)
+            t6.append(output[5])
+            turned.append(m.yaw_sent)
         # The axis line reaches back from the hoop to port of the vehicle, so the vehicle sits to starboard of it
         self.assertAlmostEqual(m.lateral_m(), m.sighting.range_m * math.sin(math.radians(10)))
-        self.assertLess(m.sway_sent, 0)  # and sways to port
-        self.assertEqual(m.yaw_sent, 0.0)
-        self.assertNotEqual(output[5], 0.0)  # T6 runs
-        self.assertEqual(sum(bool(p) for p in output), sum(bool(output[i]) for i in (2, 3, 5)))
+        self.assertGreater(m.y, 0)
+        self.assertTrue(any(sways) and all(v <= 0 for v in sways))  # and sways to port, gently
+        self.assertTrue(all(abs(v) <= max(m.plan.point_sway_N, m.plan.min_push_N) + 1e-9 for v in sways))
+        self.assertTrue(any(t6))  # T6 runs
+        self.assertEqual(m.mode, POINT)  # 0.12 m off the axis line: not lined up
 
     def test_lined_up_frames_commit_then_blind_on_a_full_frame(self):
         m = self.mission
-        m.mode, m.mode_since = LINE_UP, 0.0
-        m.trim_log.extend([(-3.0, 0.0), (0.0, 0.0)])  # the height trim has settled
+        m.mode, m.mode_since = POINT, 0.0
         for i in range(3):
             self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), size=0.5))
         self.assertEqual(m.mode, COMMIT)
@@ -169,25 +174,22 @@ class StepTest(unittest.TestCase):
         self.feed(until + 0.01, empty_message(until))
         self.assertEqual(m.mode, DONE)
 
-    def test_line_up_waits_for_the_height_trim(self):
+    def test_point_waits_for_the_axis_line_then_loosens(self):
         m = self.mission
-        m.mode, m.mode_since = LINE_UP, 0.0
+        m.mode, m.mode_since = POINT, 0.0
+        m.axis_yaw = math.radians(1.2)  # about 14 mm off the axis line at 0.68 m: over y_ready_m, under twice it
         for i in range(5):
-            self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), size=0.5))
-        self.assertEqual(m.mode, LINE_UP)  # lined up, but no trim estimate yet
-        m.trim_log.extend([(-3.0, -0.05), (0.0, -0.04)])  # agreeing to 0.01 N: more than 0.006 N apart
-        self.feed(0.7, target_message(0.7, size=0.5))
-        self.assertEqual(m.mode, LINE_UP)
-        m.mode_since = -m.plan.trim_wait_s  # past the wait, twice the spread is accepted
-        for i in range(3):
-            self.feed(0.8 + 0.1 * i, target_message(0.8 + 0.1 * i, size=0.5))
+            self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), size=0.45))
+        self.assertEqual(m.mode, POINT)
+        t0 = m.plan.point_patience_s + 0.1
+        for i in range(4):
+            self.feed(t0 + 0.1 * i, target_message(t0 + 0.1 * i, size=0.45))
         self.assertEqual(m.mode, COMMIT)
 
     def test_no_commit_ends_lined_up(self):
         m = self.mission
         m.plan.no_commit = True
-        m.mode, m.mode_since = LINE_UP, 0.0
-        m.trim_log.extend([(-3.0, 0.0), (0.0, 0.0)])  # the height trim has settled
+        m.mode, m.mode_since = POINT, 0.0
         for i in range(3):
             self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), size=0.5))
         self.assertEqual(m.mode, DONE)
@@ -195,7 +197,7 @@ class StepTest(unittest.TestCase):
 
     def test_lost_close_backs_out_and_lost_far_holds(self):
         m = self.mission
-        m.mode, m.mode_since = LINE_UP, 0.0
+        m.mode, m.mode_since = POINT, 0.0
         above = (640, 480 - FOCAL * math.tan(math.radians(10)))  # well above level: not safe to go through
         self.feed(0.1, target_message(0.1, center=above, size=0.65))
         self.feed(2.0, empty_message(2.0))
@@ -259,7 +261,7 @@ class StepTest(unittest.TestCase):
 
     def test_a_crescent_gives_the_side_of_the_axis_not_the_distance(self):
         m = self.mission
-        m.mode = LINE_UP
+        m.mode = POINT
         for i in range(1, 1 + m.plan.axis_min_samples):
             message = target_message(i / 10, parallax=(-1.4, 0.0))
             message["hoop_target"]["ring_coverage"] = 0.4
@@ -277,12 +279,12 @@ class StepTest(unittest.TestCase):
 
     def test_band_frames_hold_the_heading_then_back_out(self):
         m = self.mission
-        m.mode, m.mode_since = LINE_UP, 0.0
+        m.mode, m.mode_since = POINT, 0.0
         self.feed(0.1, target_message(0.1, size=0.45))
         goal = m.goal_yaw
         self.feed(0.5, target_message(0.5, center=(900, 480), size=0.45, parallax=None, source="band"))
         self.assertEqual(m.goal_yaw, goal)  # a crescent's centre does not move the heading goal
-        self.assertEqual(m.mode, LINE_UP)
+        self.assertEqual(m.mode, POINT)
         self.feed(2.2, target_message(2.2, center=(900, 480), size=0.45, parallax=None, source="band"))
         self.assertEqual(m.mode, "BACK_OUT")
         self.assertLess(m.surge_sent, 0)
@@ -315,18 +317,15 @@ class StepTest(unittest.TestCase):
         self.feed(2.5, target_message(2.5, size=0.6, parallax=None, source="band"))
         self.assertEqual(m.mode, BLIND)
 
-    def test_line_up_commits_looser_after_its_patience(self):
+    def test_close_but_off_the_axis_line_does_not_commit(self):
         m = self.mission
-        m.mode, m.mode_since = LINE_UP, 0.0
-        m.axis_yaw = math.radians(0.8)  # about 9 mm off the axis line at 0.68 m
-        low = (640, 480 + FOCAL * math.tan(math.radians(1.1)))  # about 13 mm off the hoop's height: over z_ready_m
-        for i in range(3):
-            self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), center=low, size=0.45))
-        self.assertEqual(m.mode, LINE_UP)  # no trim estimate and the height is outside z_ready_m
-        t0 = m.plan.lineup_patience_s + 0.1
-        for i in range(4):
-            self.feed(t0 + 0.1 * i, target_message(t0 + 0.1 * i, center=low, size=0.45))
-        self.assertEqual(m.mode, COMMIT)
+        m.mode, m.mode_since = POINT, 0.0
+        m.axis_yaw = math.radians(6)  # about 0.05 m off the axis line at 0.5 m
+        for t, size, clipped in ((0.1, 0.6, ()), (0.2, 0.6, ()), (0.3, 0.7, ("bottom",)), (0.4, 0.75, ("bottom",)),
+                                 (0.5, 0.75, ("bottom",)), (0.6, 0.75, ("bottom",))):
+            self.feed(t, target_message(t, size=size, clipped=clipped, parallax=None))
+        self.assertGreater(m.y, m.plan.commit_close_y_m)
+        self.assertEqual(m.mode, POINT)
 
 class HoopCamera:
     """The vehicle's camera on the plant: renders the hoop, extracts its target, delivers frames late."""
@@ -455,7 +454,7 @@ class ClosedLoopTest(unittest.TestCase):
         mission, plant, lines, most, crossing = run_hoop()
         order = phases(lines)
         self.assertEqual(mission.mode, DONE, f"{mission.reason} | {order}")
-        for earlier, later in ((DESCEND, POINT), (POINT, LINE_UP), (LINE_UP, COMMIT), (COMMIT, BLIND)):
+        for earlier, later in ((DESCEND, POINT), (POINT, COMMIT), (COMMIT, BLIND)):
             self.assertLess(order.index(earlier), order.index(later), order)
         self.assertTrue(crossing, "never reached the hoop")
         self.assertLess(max(crossing), 0.0128, f"radial offset in the band up to {max(crossing) * 1000:.1f} mm")
@@ -474,7 +473,7 @@ class ClosedLoopTest(unittest.TestCase):
         # Facing the hoop from 0.2 m to port of its axis: the line of sight is about 12 deg off the axis.
         mission, _, lines, most, crossing = run_hoop(start=(-1.45, 0.25, -0.40), yaw_deg=14.0)
         self.assert_passes(mission, lines, most, crossing)
-        swayed = [line["sway_sent_N"] for line in lines if line["hoop_phase"] == LINE_UP and line["sway_sent_N"]]
+        swayed = [line["sway_sent_N"] for line in lines if line["hoop_phase"] == POINT and line["sway_sent_N"]]
         self.assertTrue(swayed and max(swayed) > 0)  # to starboard, toward the axis line
         committed = next(line for line in lines if line["hoop_phase"] == COMMIT)
         # The gyro's heading starts at 0 at launch, 14 deg right of the axis: the axis is at -14 deg in it.
@@ -497,7 +496,7 @@ class ClosedLoopTest(unittest.TestCase):
         mission, _, lines, most, crossing = run_hoop(plant_hydro=dict(net_buoyancy_N=-0.1))
         self.assert_passes(mission, lines, most, crossing)
         committed = next(line for line in lines if line["hoop_phase"] == COMMIT)
-        self.assertAlmostEqual(committed["height_trim_N"], -0.1, delta=0.015)  # 0.1 N up
+        self.assertAlmostEqual(committed["height_i_N"], -0.1, delta=0.03)  # learned about 0.1 N up
 
     def test_noisy_masks_and_missed_frames(self):
         # 8 px of mask jitter (one prototype cell), noisy parallax, 30% of frames without a hoop, a slow sink.
