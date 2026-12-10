@@ -18,13 +18,14 @@ centre, the outline's size and the rim parallax. It never uses the sonars. Phase
               then DONE. Camera gaps and the time limit do not stop it.
 
 Height (_height_push) is gentle and keeps the vehicle low, since the hoop always stands on the floor. With
-the hoop in view (POINT, COMMIT) it is a PD push toward level with the opening; while searching it
+the hoop in view (POINT) it is a PD push toward level with the opening; while searching it
 is a PD push toward scan_height_m on an accepted down sonar height, or a light sink with none. Both add the
 hold: --buoyancy and a slow integral of the error, which learns the push that holds height
 on a vehicle that floats one run and sinks the next. The hold goes out in full and the correction on top of
 it is clipped to height_down_N down and height_up_N up; the sum goes out as heave pulses between the turning
 and forward pushes, so the turn never stops.
-A down sonar height under floor_guard_m allows no downward push. BLIND keeps the push COMMIT last sent.
+A down sonar height under floor_guard_m allows no downward push. COMMIT and BLIND never push up: they send
+only the learned hold, and only when it pushes down.
     BACK_OUT  the hoop was lost while close but before it filled the frame: reverse until it is back.
     LOST      lost from further away: hold the heading, then sweep around where it was.
 
@@ -235,7 +236,6 @@ class HoopMission(StatueApproach):
         self.tilts = deque()  # (time, roll, pitch), for levelling camera angles at the frame's time
         self.opening_at = None  # control time of the last frame with the opening in it
         self.hold_override = None  # POINT to BLIND: the push (+ down) _horizontal pulses in place of the hold
-        self.blind_hold = None  # the lift COMMIT last sent, kept through BLIND
         self.recent = deque()  # (frame time, hoop heading, fill) of accepted sightings
         self.outliers = []  # rejected sightings in a row, the same form
         self.counted_t = None
@@ -645,12 +645,17 @@ class HoopMission(StatueApproach):
     def _height_push(self, now):
         """The vertical push for height, + down (module docstring)."""
         plan = self.plan
-        if self.mode == BLIND and self.blind_hold is not None:
-            return self.blind_hold
+        if self.mode in (COMMIT, BLIND):
+            # Never up while going through. Closing in, the opening drifts above the image centre and the camera
+            # correction lifted 0.10-0.12 N, which BLIND then kept for 12 s: the vehicle rose 0.10 m through the
+            # hoop (2026-12-09 23:23). Only the learned hold, and only when it pushes down; nothing is learned.
+            self.height_t = now
+            self.height_push = max(0.0, plan.buoyancy_N + self.height_i)
+            return self.height_push
         floor = self.sonar.height(now)
         floor = None if floor is None or now - floor[0] > plan.sonar_fresh_s else floor[1]
         error = None
-        if self.mode in (POINT, COMMIT):
+        if self.mode == POINT:
             if self.z is not None and self._fresh(now):
                 error = self.z  # + the opening below: too high
                 pd = plan.height_kp_N_per_m * self.z + plan.height_kd_N_per_m_s * self.z_rate
@@ -697,7 +702,6 @@ class HoopMission(StatueApproach):
     def _start_blind(self, now, reason):
         s, plan = self.sighting, self.plan
         self.blind_yaw = self.goal_yaw
-        self.blind_hold = self._height_push(now)
         self.blind_until = now + (s.range_m + plan.rear_clearance_m) / plan.pass_speed_m_s
         self.heaving_since = None
         self._enter(BLIND, now, reason + f" for {self.blind_until - now:.1f} s")

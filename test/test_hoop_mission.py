@@ -243,6 +243,23 @@ class StepTest(unittest.TestCase):
             self.feed(t, target_message(round(t, 2), center=below, size=0.45))
         self.assertGreater(m.height_i, 0.005)
 
+    def test_commit_and_blind_never_heave_up(self):
+        m = self.mission
+        m.mode, m.mode_since = COMMIT, 0.0
+        above = (640, 480 - FOCAL * math.tan(math.radians(5)))  # closing in, the opening drifts above centre
+        pushes = []
+        for i in range(30):
+            t = round(0.1 + 0.02 * i, 2)
+            self.feed(t, target_message(t, center=above, size=0.6))
+            pushes.append(m.heave_sent)
+        self.assertTrue(all(p >= 0 for p in pushes))
+        self.assertEqual(m.height_i, 0.0)  # nothing learned while going through
+        m.height_i = 0.05  # a floating vehicle: the learned hold pushes down, and that is kept
+        self.assertAlmostEqual(m._height_push(1.0), 0.05)
+        m.height_i = -0.05  # a sinking one: no lift
+        m.mode = BLIND
+        self.assertEqual(m._height_push(1.1), 0.0)
+
     def test_a_jumping_sighting_is_ignored_until_it_repeats(self):
         m = self.mission
         m.mode, m.mode_since = POINT, 0.0
