@@ -140,6 +140,47 @@ class SonarTracker:
         return new
 
 
+PIEZO_STATUS_BYTES = 44  # 32-byte status + piezo command block (0xE1) + diagnostics block (0xE2)
+
+
+class PiezoTracker:
+    """Piezo packets from the status reply's extra blocks, for --mode remote.
+
+    The firmware counts packets that pass its CRC and keeps the last payload.
+    A new count means a new packet. The first reading only sets the count, so
+    a packet from before controlsd started is not run.
+    """
+
+    def __init__(self):
+        self.count = None
+        self.new = []  # payloads not yet taken
+        self.bad = 0  # CRC failures, as the firmware counts them (wraps at 256)
+        self.peak_25k = self.peak_30k = self.threshold = None
+        self.malformed = 0
+
+    def update(self, status):
+        if len(status) < PIEZO_STATUS_BYTES:
+            return
+        block, diag = status[32:38], status[38:44]
+        if block[0] != 0xE1 or block[5] != checksum(block[:5]) or diag[0] != 0xE2 or diag[5] != checksum(diag[:5]):
+            self.malformed += 1
+            return
+        if self.count is not None and block[1] != self.count:
+            self.new.append(bytes(block[2:5]))
+            del self.new[:-4]
+        self.count = block[1]
+        self.bad, self.peak_25k, self.peak_30k = diag[1], diag[2], diag[3]
+        self.threshold = diag[4] or None  # 0: calibrating or the receiver did not start
+
+    def take_new(self):
+        new, self.new = self.new, []
+        return new
+
+    def fields(self):
+        return dict(piezo_count=self.count, piezo_bad=self.bad, piezo_peak=[self.peak_25k, self.peak_30k],
+                    piezo_threshold=self.threshold, piezo_malformed=self.malformed)
+
+
 class Esp32Link:
     """PWM frames to the ESP32 and status replies back.
 
@@ -157,7 +198,7 @@ class Esp32Link:
     KEEP_UNACKED = 8
 
     def __init__(self, bus, message, address=0x32, channel_map=(3, 4, 5, 0, 1, 2),
-                 clock=time.monotonic, sleep=time.sleep, ack_timeout_s=0.03):
+                 clock=time.monotonic, sleep=time.sleep, ack_timeout_s=0.03, piezo=False):
         if sorted(channel_map) != list(range(6)):
             raise ValueError("PWM channel map must be a permutation of 0-5")
         self.bus, self.message, self.address = bus, message, address
@@ -166,6 +207,9 @@ class Esp32Link:
         self.ack_timeout = ack_timeout_s
         self.sequence = secrets.randbits(32)
         self.sonar = SonarTracker()
+        # Only remote mode reads the longer status with the piezo blocks.
+        self.piezo = PiezoTracker() if piezo else None
+        self.status_bytes = PIEZO_STATUS_BYTES if piezo else 32
         self.version = None
         self.misses_in_row = 0
         self.last_ack_at = None
@@ -186,7 +230,7 @@ class Esp32Link:
     def _read(self):
         """One status read. Returns (status, sonar samples) or (None, None) if malformed."""
         started = self.clock()
-        reply = self.message.read(self.address, 32)
+        reply = self.message.read(self.address, self.status_bytes)
         self.bus.i2c_rdwr(reply)
         status = bytes(reply)
         received = self.clock()
@@ -197,6 +241,8 @@ class Esp32Link:
                 and status[13] == checksum(status[:13])):
             return None, None
         self.version = status[1]
+        if self.piezo is not None:
+            self.piezo.update(status)
         if status[1] == 2:
             return status, self.sonar.update_v2(status, received, received - prepared)
         return status, self.sonar.update_v1(status, received)

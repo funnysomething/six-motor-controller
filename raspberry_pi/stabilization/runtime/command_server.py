@@ -11,11 +11,16 @@ A plain TCP line protocol, so `nc <pi-address> 5005` works as a client:
     seconds S [token] manual mode: how long each arm runs, 0.5-600 s
     scale N V [token] set thruster TN's thrust factor (motor.water_scale) to V,
                       0.2-2.0, while it runs; lower V sends that thruster more PWM
+    move D S P [token] remote mode: the same move a piezo packet gives,
+                      direction D for S seconds at P percent; "move stop"
+                      cancels the running move
 
 Underwater the link drops. Nothing in the control loop waits for it.
 """
 
 import json
+
+from ..acoustic_remote import DIRECTION_CODES, MAX_SECONDS
 import queue
 import socketserver
 import threading
@@ -75,6 +80,23 @@ class CommandServer:
                 return "error: wrong or missing token"
             self.commands.put(line)
             return f"ok: {line}"
+        if command == "move":
+            usage = f"error: move D S P, D one of {', '.join(DIRECTION_CODES)}, S 0.1-{MAX_SECONDS:g} s, P 0-100"
+            if args[:1] == ["stop"]:
+                # Stopping never needs a token, as abort.
+                self.commands.put("remote stop 0 0")
+                return "ok: remote stop 0 0"
+            try:
+                direction, seconds, percent = args[0].lower(), float(args[1]), float(args[2])
+            except (IndexError, ValueError):
+                return usage
+            if direction not in DIRECTION_CODES or not 0.1 <= seconds <= MAX_SECONDS or not 0 <= percent <= 100:
+                return usage
+            if self.token is not None and args[3:4] != [self.token]:
+                return "error: wrong or missing token"
+            line = f"remote {direction} {seconds:g} {percent:g}"
+            self.commands.put(line)
+            return f"ok: {line}"
         if command == "scale":
             if len(args) < 2:
                 return "error: scale N V, for thruster TN (1-6) and factor V (0.2-2.0)"
@@ -89,7 +111,7 @@ class CommandServer:
             self.commands.put(f"scale {thruster} {value}")
             return f"ok: scale T{thruster} {value}"
         if command not in ("arm", "abort", "stop"):
-            return "error: commands are status, arm, abort, stop, scale, set, seconds"
+            return "error: commands are status, arm, abort, stop, scale, set, seconds, move"
         if self.token is not None and args[:1] != [self.token] and command == "arm":
             return "error: wrong or missing token"
         # Abort and stop never need a token: stopping must always work.

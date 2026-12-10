@@ -22,6 +22,7 @@ import time
 import numpy as np
 
 from .. import params as P
+from ..acoustic_remote import AcousticRemote
 from ..sequence import Sequence, load_sequence, total_seconds
 from ..hoop_mission import HoopMission, HoopPlan
 from ..statue_approach import ApproachPlan, BenchGyro, StatueApproach
@@ -135,6 +136,10 @@ class Runtime:
         if command.startswith("seconds ") and hasattr(self.mission, "run_seconds"):
             self.mission.run_seconds = float(command.split()[1])
             return
+        if command.startswith("remote ") and hasattr(self.mission, "command"):
+            _, direction, seconds, percent = command.split()
+            print(self.mission.command(direction, float(seconds), float(percent), now), flush=True)
+            return
         if command.startswith("scale "):
             _, thruster, value = command.split()
             self.set_water_scale(int(thruster), float(value))
@@ -218,6 +223,9 @@ class Runtime:
             snapshot.update(manual_pct=list(mission.setpoints), run_seconds=mission.run_seconds)
         if hasattr(mission, "log_fields"):
             snapshot.update(mission.log_fields())
+        piezo = getattr(getattr(self.output, "link", None), "piezo", None)
+        if piezo is not None:
+            snapshot.update(piezo.fields())
         if self.live_print_every is not None and mission.mode == "HOLD" and now >= self.next_live_print:
             self.next_live_print = now + self.live_print_every
             print(tilt_view.line(snapshot, snapshot["pi_motor"]), flush=True)
@@ -346,6 +354,9 @@ def build_mission(params, args):
         plan.surface_cal_s = 5.0
     if args.mode == "sequence":
         return Sequence(stab, args.sequence_data)
+    if args.mode == "remote":
+        return AcousticRemote(stab, start_delay_s=args.start_delay, still_s=plan.surface_cal_s,
+                              yaw_sign=args.yaw_sign)
     if args.mode == "hoop":
         hoop = HoopPlan(
             start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
@@ -474,7 +485,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
     parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual", "sequence", "edges",
-                                           "statue", "hoop"),
+                                           "statue", "hoop", "remote"),
                         help="bench: out of water, pushes back against hand movements from where it rests; "
                              "height: in water, holds level and --hold-height on the down sonar, "
                              "without the calibration dive; tilt: in water, no sonar, holds roll and pitch "
@@ -483,7 +494,8 @@ def main(argv=None):
                              "edges: in water, no link, goes down to the floor, forward to the front wall, "
                              "left to the left wall, then back up; statue: in water, no link, finds the Testudo "
                              "statue with the AI camera and touches it; hoop: finds, aligns with and passes "
-                             "through the hoop", default="hold")
+                             "through the hoop; remote: in water, runs move commands sent through the "
+                             "water by the piezo (decoded by the motor ESP32) or with 'move' on the command port", default="hold")
     parser.add_argument("--hold-height", type=float,
                         help="metres above the floor (height mode: default the height where the hold starts; "
                              "hold and dive: default 0.40)")
@@ -551,7 +563,7 @@ def main(argv=None):
                         help="statue mode: ignore the reflection detection and steer to the first statue the "
                              "camera sees, keeping that one while it is in view")
     parser.add_argument("--yaw-sign", type=float, choices=(1.0, -1.0), default=1.0,
-                        help="statue mode: -1 reverses every turning push, for T1 and T2 wired the other way "
+                        help="statue, hoop and remote modes: -1 reverses every turning push, for T1 and T2 wired the other way "
                              "round. The run also flips it on its own when a push turns the vehicle the "
                              "wrong way, and prints a warning")
     parser.add_argument("--min-push", type=float, default=ApproachPlan.min_push_N,
@@ -705,7 +717,11 @@ def main(argv=None):
         args.auto_arm = True
         if args.max_percent is None and "max_percent" in args.sequence_data:
             args.max_percent = float(args.sequence_data["max_percent"])
-    if args.log is None and args.mode in ("tilt", "sequence", "height", "edges", "statue", "hoop"):
+    if args.mode == "remote":
+        args.auto_arm = True
+        if args.start_delay == 2.0:
+            args.start_delay = 10.0  # time to put it in the water after a detached start
+    if args.log is None and args.mode in ("tilt", "sequence", "height", "edges", "statue", "hoop", "remote"):
         # These runs always keep their log, for reading after the vehicle is back.
         os.makedirs("logs", exist_ok=True)
         name = "seq-" + args.sequence_data.get("name", "run") if args.mode == "sequence" else args.mode
@@ -746,7 +762,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence", "edges", "statue", "hoop") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence", "edges", "statue", "hoop", "remote") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:
@@ -830,7 +846,7 @@ def main(argv=None):
                 raise RuntimeError(f"camera not ready: {why}. The motors were not started")
             print("Camera ready: frames with model output are being recorded.", flush=True)
         with SMBus(args.bus) as bus:
-            link = Esp32Link(bus, i2c_msg, mc.I2C_ADDRESS, pwm_map)
+            link = Esp32Link(bus, i2c_msg, mc.I2C_ADDRESS, pwm_map, piezo=args.mode == "remote")
             # Claim DIR only after the ESP32 acknowledges zero PWM, as motor_control.py does.
             deadline = time.monotonic() + 2.0
             while link.transact([0] * 6) is None:
@@ -858,6 +874,16 @@ def main(argv=None):
                     print(f"Countdown started: put the vehicle in the water now. The run starts in {delay:.0f} s.",
                           flush=True)
             server = CommandServer(runtime.status, port=args.port, token=args.token).start()
+            commands = server.pending
+            if args.mode == "remote":
+                from .acoustic_link import PiezoCommands
+                piezo = PiezoCommands(link.piezo.take_new)
+                commands = lambda: [*server.pending(), *piezo.pending()]
+                if link.piezo.count is None:
+                    print("Warning: no piezo blocks in the ESP32 status. Flash the firmware with the piezo "
+                          "receiver; until then only 'move' on the command port works.", file=sys.stderr, flush=True)
+                else:
+                    print("Listening for piezo commands from the motor ESP32.", flush=True)
             print(f"Ready in {args.mode} mode{' (dry run)' if args.dry_run else ''}. "
                   f"Status v{link.version} firmware. Commands on TCP port {server.port}: status, arm, abort, stop.",
                   flush=True)
@@ -866,7 +892,7 @@ def main(argv=None):
                 until = time.monotonic() + args.max_seconds
                 print(f"Time limit: the run stops {args.max_seconds:.0f} s from now, thrusters off.", flush=True)
             try:
-                runtime.run(commands=server.pending, until=until)
+                runtime.run(commands=commands, until=until)
                 if until is not None and time.monotonic() >= until:
                     print(f"Time limit of {args.max_seconds:.0f} s reached; stopping.", flush=True)
             finally:
