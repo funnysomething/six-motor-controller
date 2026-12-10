@@ -195,7 +195,8 @@ class StepTest(unittest.TestCase):
     def test_lost_close_backs_out_and_lost_far_holds(self):
         m = self.mission
         m.mode, m.mode_since = LINE_UP, 0.0
-        self.feed(0.1, target_message(0.1, size=0.65))
+        above = (640, 480 - FOCAL * math.tan(math.radians(10)))  # well above level: not safe to go through
+        self.feed(0.1, target_message(0.1, center=above, size=0.65))
         self.feed(2.0, empty_message(2.0))
         self.assertEqual(m.mode, "BACK_OUT")
         self.assertLess(m.surge_sent, 0)
@@ -272,6 +273,40 @@ class StepTest(unittest.TestCase):
 
     def test_yaw_sign_is_never_flipped_in_hoop_mode(self):
         self.assertEqual(HoopMission.sign_check_phases, ())
+
+    def test_close_and_centred_commits_from_point(self):
+        m = self.mission
+        m.mode, m.mode_since = POINT, 0.0
+        for i in range(m.plan.settle_frames):
+            self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), size=0.75, clipped=("bottom",)))
+        self.assertEqual(m.mode, COMMIT)
+
+    def test_lost_close_and_level_goes_blind(self):
+        m = self.mission
+        m.mode, m.mode_since = POINT, 0.0
+        self.feed(0.1, target_message(0.1, center=(700, 480), size=0.65))
+        self.feed(2.0, empty_message(2.0))
+        self.assertEqual(m.mode, BLIND)
+
+    def test_commit_close_with_only_band_goes_blind(self):
+        m = self.mission
+        m.mode, m.mode_since = COMMIT, 0.0
+        self.feed(0.1, target_message(0.1, size=0.5))
+        self.feed(2.5, target_message(2.5, size=0.6, parallax=None, source="band"))
+        self.assertEqual(m.mode, BLIND)
+
+    def test_line_up_commits_looser_after_its_patience(self):
+        m = self.mission
+        m.mode, m.mode_since = LINE_UP, 0.0
+        m.axis_yaw = math.radians(0.8)  # about 9 mm off the axis line at 0.68 m
+        low = (640, 480 + FOCAL * math.tan(math.radians(1.1)))  # about 13 mm off the hoop's height: over z_ready_m
+        for i in range(3):
+            self.feed(0.1 * (i + 1), target_message(0.1 * (i + 1), center=low, size=0.45))
+        self.assertEqual(m.mode, LINE_UP)  # no trim estimate and the height is outside z_ready_m
+        t0 = m.plan.lineup_patience_s + 0.1
+        for i in range(4):
+            self.feed(t0 + 0.1 * i, target_message(t0 + 0.1 * i, center=low, size=0.45))
+        self.assertEqual(m.mode, COMMIT)
 
 class HoopCamera:
     """The vehicle's camera on the plant: renders the hoop, extracts its target, delivers frames late."""
@@ -506,6 +541,23 @@ class DownSonarTest(unittest.TestCase):
         off = controlsd.build_mission(P.make_params(), args)
         self.assertFalse(off.plan.use_sonar)  # --no-sonar
         self.assertIsNone(off.stab.sonar_listener)
+
+    def test_water_depth_echo_is_impossible_and_bursts_leave_the_sweep_time(self):
+        stab = Stabilizer(P.make_params())
+        mission = HoopMission(stab, SimpleNamespace(poll=lambda: []))
+        mission.mode = SCAN
+        for i, t in enumerate((1.0, 1.3, 1.6)):
+            stab.last_step = t
+            mission._on_sonar(2, 0.81, 0.05)  # 0.90 m: the steady false echo of the 2026-12-09 21:57 run
+        self.assertEqual(mission.sonar.counts["impossible"], 3)
+        self.assertEqual(mission.sonar_bursts, 0)
+        mission._sonar_heave(10.0, 0.40)
+        self.assertEqual(mission.sonar_bursts, 1)
+        self.assertLessEqual(mission.sonar_burst_until - 10.0, mission.plan.sonar_burst_max_s)
+        mission._sonar_heave(mission.sonar_burst_until + 1.0, 0.40)  # too soon after the last burst
+        self.assertEqual(mission.sonar_bursts, 1)
+        mission._sonar_heave(mission.sonar_burst_until + mission.plan.sonar_burst_gap_s, 0.40)
+        self.assertEqual(mission.sonar_bursts, 2)
 
     def test_junk_alone_never_moves_it(self):
         mission, _, searching = self.search_heights(dict(valid=0.0, junk=0.05), 0.0)

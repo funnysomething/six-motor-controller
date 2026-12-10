@@ -47,7 +47,7 @@ import numpy as np
 
 from .control import Target
 from .mathutil import wrap_pi
-from .sonar_height import SonarHeight
+from .sonar_height import SonarHeight, SonarHeightConfig
 from .statue_approach import LOST, SCAN, ApproachPlan, Pulser, StatueApproach
 from .supervisor import DONE
 
@@ -96,6 +96,14 @@ class HoopPlan(ApproachPlan):
     # Band-only frames in LINE_UP and COMMIT: a crescent's centre lies 10-15 deg off the opening, so they do
     # not move the heading goal. No opening for this long backs out to see the whole hoop.
     opening_wait_s: float = 2.0
+    # Close in, commit rather than back away (2026-12-09 21:57 run: the hoop at 63-99% of the frame, level,
+    # and the vehicle backed out every time). A hoop at least commit_close_size with the opening within
+    # commit_close_deg of the heading and of level commits from POINT or LINE_UP; lost that close and level,
+    # it starts the blind pass.
+    commit_close_size: float = 0.55
+    commit_close_deg: float = 6.0
+    # LINE_UP past this long commits at twice the ready tolerances, without waiting for the height trim
+    lineup_patience_s: float = 15.0
     heading_deadband_deg: float = 0.5  # pure pursuit: 1.5 deg would be 10 mm at 0.4 m
     # Stand-off tolerances are measured at the hoop. COMMIT continues to track the opening as it closes in.
     aim_deg: float = 4.0
@@ -107,7 +115,7 @@ class HoopPlan(ApproachPlan):
     z_ready_m: float = 0.008
     z_start_m: float = 0.008
     z_stop_m: float = 0.004
-    commit_z_start_m: float = 0.005
+    commit_z_start_m: float = 0.010  # a heave burst stops the forward push: only for a clear height error
     fine_heave_N: float = 0.25
     # A vehicle that sinks or floats drifts off the hoop's height during the blind pass, when T1 and T2 push
     # and heave cannot run with them: with the model's 4 N per m/s of vertical drag, every 0.001 N of error
@@ -155,7 +163,13 @@ class HoopPlan(ApproachPlan):
     sonar_burst_share: float = 0.5  # each burst covers this share of the error: the vehicle coasts on after it,
     # and the next reading, seconds later, finishes the job
     sonar_burst_min_s: float = 0.4
-    sonar_burst_max_s: float = 2.5
+    sonar_burst_max_s: float = 1.5  # T1 and T2 are off in a burst: the sweep drifts back 4-13 deg in 2.5 s
+    # After a burst the sweep turns for at least this long before the next one. On 2026-12-09 21:57 a burst
+    # every 3-5 s undid each leg's progress, so the sweep kept starting its starboard leg again.
+    sonar_burst_gap_s: float = 6.0
+    # A searching vehicle is not this high: the same run read a steady 0.81 m (0.90 m, the water depth) for
+    # 15 s while the camera showed it below the hoop, and heaved down toward 0.20 m all that time.
+    sonar_max_height_m: float = 0.75
     # The drift between two readings adjusts the trim, but each reading is off by a few centimetres and a
     # burst's motion lasts after it ends, so: small steps, readings well apart, and none soon after a burst.
     sonar_trim_gain: float = 0.3  # share of drag x measured drift rate added to the trim per pair of readings
@@ -259,7 +273,7 @@ class HoopMission(StatueApproach):
         self.blind_yaw = self.blind_until = None
         self.lined_up = False
         self.old_runner = False
-        self.sonar = SonarHeight()
+        self.sonar = SonarHeight(SonarHeightConfig(max_height_m=p.sonar_max_height_m))
         self.sonar_reason = None  # what happened to the last down sonar report
         self.sonar_prev = None  # (measured_at, height, bursts so far) of the last reading used in the search
         self.sonar_bursts = 0
@@ -496,7 +510,8 @@ class HoopMission(StatueApproach):
     def _sonar_heave(self, now, height):
         plan = self.plan
         error = height - plan.scan_height_m  # + too high: push down
-        if abs(error) > plan.sonar_deadband_m and now >= self.sonar_burst_until:
+        if abs(error) > plan.sonar_deadband_m and now >= self.sonar_burst_until + (
+                plan.sonar_burst_gap_s if self.sonar_bursts else 0.0):
             self.sonar_burst_force = math.copysign(plan.sonar_heave_N, error)
             self.sonar_burst_until = now + float(np.clip(plan.sonar_burst_share * abs(error) / plan.sonar_heave_speed_m_s,
                                                          plan.sonar_burst_min_s, plan.sonar_burst_max_s))
@@ -568,6 +583,13 @@ class HoopMission(StatueApproach):
         force = plan.z_kp_N_per_m * self.z + plan.z_kd_N_per_m_s * self.z_rate + self.trim_N  # + down
         self.surge_pulse.reset()
         return self._vertical(now, float(np.clip(force, -plan.point_heave_N, plan.point_heave_N)))
+
+    def _close_and_centred(self, s, error):
+        """A close hoop with the opening near the heading and level: close enough to commit without a line-up."""
+        plan = self.plan
+        limit = math.radians(plan.commit_close_deg)
+        return (s.has_opening and s.fill >= plan.commit_close_size and abs(error) < limit
+                and abs(s.elevation) < limit)
 
     def _opening_lost(self, now):
         """True once LINE_UP or COMMIT has gone opening_wait_s with no frame showing the opening."""
@@ -647,6 +669,10 @@ class HoopMission(StatueApproach):
         hold = self._heading_rate(self.goal_yaw)
         if self.mode == COMMIT and s is not None and s.fill >= plan.blind_clipped_size:
             return self._start_blind(now, "hoop filled the frame and the network lost it: blind pass")
+        if (self.mode in (POINT, LINE_UP, COMMIT) and s is not None and s.has_opening
+                and s.fill >= plan.commit_close_size and abs(s.elevation) < math.radians(plan.commit_close_deg)):
+            return self._start_blind(now, f"hoop lost at {s.fill:.0%} of the frame, level with the opening: "
+                                          f"blind pass on its heading")
         if s is not None and s.fill >= plan.standoff_size[1] and self.mode in (POINT, LINE_UP, COMMIT):
             self._enter(BACK_OUT, now, "hoop lost while close: backing out to see all of it")
             return self._horizontal(now, hold, -plan.backup_N)
@@ -671,12 +697,16 @@ class HoopMission(StatueApproach):
         pointing = abs(error) < math.radians(plan.align_deg) and steady
         surge = self._range_surge(s.fill, pointing, plan.approach_N * min(1.0, 2.0 - 2.0 * abs(error) / math.radians(
             plan.align_deg)))
-        ok = (abs(error) < math.radians(plan.point_deg) and abs(s.elevation) < math.radians(plan.point_deg)
-              and plan.standoff_size[0] * 0.8 <= s.fill <= plan.standoff_size[1] * 1.2)
+        close = self._close_and_centred(s, error)
+        ok = close or (abs(error) < math.radians(plan.point_deg) and abs(s.elevation) < math.radians(plan.point_deg)
+                       and plan.standoff_size[0] * 0.8 <= s.fill <= plan.standoff_size[1] * 1.2)
         if self._count(ok) >= plan.settle_frames:
             self.settled, self.counted_t = 0, None
             self.burst_axis = None
-            self._enter(LINE_UP, now, "pointing at the opening at the stand-off: lining up with the axis")
+            if close:
+                self._enter(COMMIT, now, f"close ({s.fill:.0%} of the frame) and centred on the opening: going through")
+            else:
+                self._enter(LINE_UP, now, "pointing at the opening at the stand-off: lining up with the axis")
         return self._horizontal(now, self._heading_rate(self.goal_yaw), surge)
 
     def line_error(self):
@@ -739,6 +769,12 @@ class HoopMission(StatueApproach):
     def _line_up(self, now, yaw, s):
         plan = self.plan
         if s.clipped or not s.has_opening:
+            if self._close_and_centred(s, wrap_pi(self.goal_yaw - yaw)):
+                if self._count(True) >= plan.settle_frames:
+                    self.burst_axis = None
+                    self._enter(COMMIT, now, f"close ({s.fill:.0%} of the frame) and centred on the opening: "
+                                             f"going through")
+                return self._horizontal(now, self._heading_rate(self.goal_yaw), 0.0)
             if self._opening_lost(now):
                 self._enter(BACK_OUT, now, f"no opening for {plan.opening_wait_s:g} s: backing out to see all of it")
                 return self._horizontal(now, self._heading_rate(self.goal_yaw), -plan.backup_N)
@@ -762,9 +798,14 @@ class HoopMission(StatueApproach):
         pointing = (abs(error) < math.radians(plan.aim_deg) and not self.braking
                     and abs(self.rate) < math.radians(plan.lineup_rate_dps))
         surge = self._range_surge(s.fill, pointing, plan.range_N)
-        ok = (pointing and self.y is not None and abs(self.y) < plan.y_ready_m and abs(self.z) < plan.z_ready_m
-              and self.trim_ready(2.0 if now - self.mode_since > plan.trim_wait_s else 1.0)
-              and plan.standoff_size[0] <= s.fill <= plan.standoff_size[1])
+        if now - self.mode_since > plan.lineup_patience_s:
+            ok = (pointing and (self.y is None or abs(self.y) < 2 * plan.y_ready_m) and abs(self.z) < 2 * plan.z_ready_m
+                  and s.fill >= plan.standoff_size[0])
+        else:
+            ok = (pointing and self.y is not None and abs(self.y) < plan.y_ready_m and abs(self.z) < plan.z_ready_m
+                  and self.trim_ready(2.0 if now - self.mode_since > plan.trim_wait_s else 1.0)
+                  and plan.standoff_size[0] <= s.fill <= plan.standoff_size[1])
+        ok = ok or self._close_and_centred(s, error)
         if self._count(ok) >= plan.settle_frames:
             self.lined_up = True
             if plan.no_commit:
@@ -780,6 +821,8 @@ class HoopMission(StatueApproach):
         if s.fill >= plan.blind_size or (s.clipped and s.fill >= plan.blind_clipped_size):
             return self._start_blind(now, f"hoop fills {s.fill:.0%} of the frame: blind pass")
         if not s.has_opening and self._opening_lost(now):
+            if s.fill >= plan.commit_close_size:
+                return self._start_blind(now, f"hoop at {s.fill:.0%} of the frame with no opening in view: blind pass")
             self._enter(BACK_OUT, now, f"no opening for {plan.opening_wait_s:g} s: backing out to see all of it")
             return self._horizontal(now, self._heading_rate(self.goal_yaw), -plan.backup_N)
         wants = []
