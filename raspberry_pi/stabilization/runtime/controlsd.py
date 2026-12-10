@@ -24,6 +24,7 @@ import numpy as np
 from .. import params as P
 from ..sequence import Sequence, load_sequence, total_seconds
 from ..hoop_mission import HoopMission, HoopPlan
+from ..hoop_to_statue import HoopThenStatue, ReturnPlan, statue_plan_after_hoop
 from ..statue_approach import ApproachPlan, BenchGyro, StatueApproach
 from ..tank_edges import EDGE_MAX_FORCE_N, EDGE_SPEED, FEET, LEGS, TankEdges
 from ..allocation import to_pi_order
@@ -318,7 +319,7 @@ GENTLE_INTEGRAL_LIMIT_NM = (0.15, 0.15, 0.03)
 
 
 def build_mission(params, args):
-    gentle = args.no_sonar or args.mode in ("height", "tilt", "edges", "statue", "hoop")
+    gentle = args.no_sonar or args.mode in ("height", "tilt", "edges", "statue", "hoop", "hoop-statue")
     bandwidth = getattr(args, "attitude_bandwidth", None)
     if bandwidth is None and gentle:
         bandwidth = TILT_ATTITUDE_BANDWIDTH if args.mode == "tilt" else GENTLE_ATTITUDE_BANDWIDTH
@@ -346,7 +347,7 @@ def build_mission(params, args):
         plan.surface_cal_s = 5.0
     if args.mode == "sequence":
         return Sequence(stab, args.sequence_data)
-    if args.mode == "hoop":
+    if args.mode in ("hoop", "hoop-statue"):
         hoop = HoopPlan(
             start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
             buoyancy_N=0.0 if args.buoyancy is None else args.buoyancy,
@@ -361,7 +362,15 @@ def build_mission(params, args):
                             ("max_backups", "max_backups")):
             if getattr(args, name, None) is not None:
                 setattr(hoop, field, getattr(args, name))
-        return HoopMission(stab, args.vision_inbox, hoop)
+        if args.mode == "hoop":
+            return HoopMission(stab, args.vision_inbox, hoop)
+        back = ReturnPlan(testudo_heading_deg=args.testudo_heading, return_s=args.return_seconds,
+                          speed_per_N=hoop.pass_speed_m_s / hoop.commit_N)
+        for name, field in (("return_climb_seconds", "climb_s"), ("return_climb", "climb_N")):
+            if getattr(args, name, None) is not None:
+                setattr(back, field, getattr(args, name))
+        statue = statue_plan_after_hoop(hoop, args.statue_seconds, any_statue=args.any_statue)
+        return HoopThenStatue(stab, args.vision_inbox, hoop, statue, back)
     if args.mode == "statue":
         return StatueApproach(stab, args.vision_inbox, ApproachPlan(
             start_delay_s=args.start_delay, still_s=plan.surface_cal_s, run_s=args.hold_seconds,
@@ -401,7 +410,7 @@ def start_vision(args):
     inbox = getattr(args, "vision_inbox", None)
     return VisionRecorder(stem, hoop=not args.vision_no_hoop, publish=inbox.path if inbox else None,
                           phase_file=getattr(args, "phase_file", None),
-                          focal=args.camera_focal if args.mode == "hoop" else None,
+                          focal=args.camera_focal if args.mode in ("hoop", "hoop-statue") else None,
                           raw=args.vision_raw).start()
 
 
@@ -420,7 +429,7 @@ def detach(argv, args):
     print(f"Started controlsd in the background, process {process.pid}. Output: {out}")
     if args.log:
         print(f"Log: {args.log}")
-    ready = CAMERA_ON if args.mode in ("statue", "hoop") else READY
+    ready = CAMERA_ON if args.mode in CAMERA_MODES else READY
     print("Waiting for the camera to start recording (about 45 s after boot). Keep the vehicle out of the water.")
     code = follow(out, process, start=start, ready=ready, timeout=args.camera_timeout + 60)
     if code is not None:
@@ -430,6 +439,7 @@ def detach(argv, args):
     return 0
 
 
+CAMERA_MODES = ("statue", "hoop", "hoop-statue")  # steer by the camera; their own countdown
 CAMERA_ON = "] START_DELAY"  # camera missions start the countdown on their first frame
 READY = "Ready in "  # other modes: printed after the camera is ready and the run is armed
 
@@ -474,7 +484,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--params", required=True, help="vehicle parameters JSON")
     parser.add_argument("--mode", choices=("hold", "dive", "bench", "height", "tilt", "manual", "sequence", "edges",
-                                           "statue", "hoop"),
+                                           "statue", "hoop", "hoop-statue"),
                         help="bench: out of water, pushes back against hand movements from where it rests; "
                              "height: in water, holds level and --hold-height on the down sonar, "
                              "without the calibration dive; tilt: in water, no sonar, holds roll and pitch "
@@ -483,7 +493,8 @@ def main(argv=None):
                              "edges: in water, no link, goes down to the floor, forward to the front wall, "
                              "left to the left wall, then back up; statue: in water, no link, finds the Testudo "
                              "statue with the AI camera and touches it; hoop: finds, aligns with and passes "
-                             "through the hoop", default="hold")
+                             "through the hoop; hoop-statue: the hoop, then back to the start near the surface, then the statue",
+                        default="hold")
     parser.add_argument("--hold-height", type=float,
                         help="metres above the floor (height mode: default the height where the hold starts; "
                              "hold and dive: default 0.40)")
@@ -619,8 +630,23 @@ def main(argv=None):
     parser.add_argument("--max-backups", type=int,
                         help=f"hoop mode: most back-ups after empty sweeps, so the stern stays off the end wall "
                              f"(default {HoopPlan.max_backups})")
+    parser.add_argument("--testudo-heading", type=float,
+                        help="hoop-statue mode: heading to face before looking for Testudo, in degrees from the "
+                             "launch heading, + to starboard (default 0: the way it faced at the start)")
+    parser.add_argument("--return-seconds", type=float,
+                        help="hoop-statue mode: drive back toward the start for this long instead of the "
+                             "dead-reckoned distance")
+    parser.add_argument("--return-climb-seconds", type=float,
+                        help=f"hoop-statue mode: climb this long after the hoop, toward the surface "
+                             f"(default {ReturnPlan.climb_s:g})")
+    parser.add_argument("--return-climb", type=float,
+                        help=f"hoop-statue mode: upward push in newtons while climbing, on top of the push that "
+                             f"held height in the hoop leg (default {ReturnPlan.climb_N:g})")
+    parser.add_argument("--statue-seconds", type=float,
+                        help="hoop-statue mode: time to find and touch Testudo once back at the start "
+                             "(default 200; --hold-seconds is the hoop leg's time)")
     args = parser.parse_args(argv)
-    if args.mode == "hoop":
+    if args.mode in ("hoop", "hoop-statue"):
         if args.no_vision:
             parser.error("--mode hoop requires live hoop vision")
         for name in ("descend_seconds", "search_backup_seconds"):
@@ -652,12 +678,29 @@ def main(argv=None):
     if args.hold_seconds is None:
         # Statue: 200 s of navigation, so with the 10 s countdown, 5 s still and 15 s touch and back-off the
         # whole run from the camera's first frame is under 4 minutes.
-        args.hold_seconds = 200.0 if args.mode in ("statue", "hoop") else 60.0
+        args.hold_seconds = 200.0 if args.mode in CAMERA_MODES else 60.0
     if args.mode != "height" and any(v is not None for v in (args.height_kp, args.height_ki, args.height_kd)):
         parser.error("--height-kp, --height-ki and --height-kd need --mode height")
-    if args.buoyancy is not None and args.mode not in ("height", "statue", "hoop"):
-        parser.error("--buoyancy needs --mode height, statue or hoop")
-    if args.mode in ("statue", "hoop"):
+    if args.buoyancy is not None and args.mode not in ("height",) + CAMERA_MODES:
+        parser.error("--buoyancy needs --mode height, statue, hoop or hoop-statue")
+    if args.mode != "hoop-statue" and any(getattr(args, name) is not None for name in (
+            "testudo_heading", "return_seconds", "return_climb_seconds", "return_climb", "statue_seconds")):
+        parser.error("--testudo-heading, --return-seconds, --return-climb-seconds, --return-climb and "
+                     "--statue-seconds need --mode hoop-statue")
+    if args.mode == "hoop-statue":
+        args.testudo_heading = 0.0 if args.testudo_heading is None else args.testudo_heading
+        args.statue_seconds = 200.0 if args.statue_seconds is None else args.statue_seconds
+        if not -180 <= args.testudo_heading <= 180:
+            parser.error("--testudo-heading must be -180 to 180 deg")
+        if args.return_seconds is not None and not 0 <= args.return_seconds <= 60:
+            parser.error("--return-seconds must be 0-60 s")
+        if args.return_climb_seconds is not None and not 0 <= args.return_climb_seconds <= 30:
+            parser.error("--return-climb-seconds must be 0-30 s")
+        if args.return_climb is not None and not 0 <= args.return_climb <= 0.30:
+            parser.error("--return-climb must be 0-0.30 N")
+        if not 10 <= args.statue_seconds <= 600:
+            parser.error("--statue-seconds must be 10-600 s")
+    if args.mode in CAMERA_MODES:
         if args.no_vision:
             parser.error("--mode statue steers by the camera: it cannot run with --no-vision")
         if args.no_sonar and args.mode == "statue":
@@ -705,7 +748,7 @@ def main(argv=None):
         args.auto_arm = True
         if args.max_percent is None and "max_percent" in args.sequence_data:
             args.max_percent = float(args.sequence_data["max_percent"])
-    if args.log is None and args.mode in ("tilt", "sequence", "height", "edges", "statue", "hoop"):
+    if args.log is None and args.mode in ("tilt", "sequence", "height", "edges") + CAMERA_MODES:
         # These runs always keep their log, for reading after the vehicle is back.
         os.makedirs("logs", exist_ok=True)
         name = "seq-" + args.sequence_data.get("name", "run") if args.mode == "sequence" else args.mode
@@ -746,7 +789,7 @@ def main(argv=None):
     # The dive measures hydro and sonar, so it needs only the IMU calibration and
     # the motor map. require_verified always checks the motor map.
     # Without sonar, hold needs the same: buoyancy is not cancelled.
-    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence", "edges", "statue", "hoop") or args.no_sonar else ("imu", "sonar", "motor", "hydro")
+    sections = () if args.mode == "manual" else ("imu",) if args.mode in ("dive", "bench", "height", "tilt", "sequence", "edges") + CAMERA_MODES or args.no_sonar else ("imu", "sonar", "motor", "hydro")
     try:
         P.require_verified(params, sections)
     except RuntimeError as error:
@@ -782,7 +825,7 @@ def main(argv=None):
     args.phase_file = None if args.no_vision else phase_path()
     if args.phase_file:
         write_phase(args.phase_file, "waiting for the thrusters")
-    if args.mode in ("statue", "hoop"):
+    if args.mode in CAMERA_MODES:
         from .vision_link import Inbox
         args.vision_inbox = Inbox()
     mission = build_mission(params, args)
@@ -806,7 +849,7 @@ def main(argv=None):
             print(f"Waiting for the camera and its model, up to {args.camera_timeout:.0f} s "
                   "(about 45 s the first time after boot)...", flush=True)
             progress = lambda waited: print(f"  still loading the camera, {waited:.0f} s", flush=True)
-            if args.mode in ("statue", "hoop"):
+            if args.mode in CAMERA_MODES:
                 # Keep the vehicle still on the bench until the camera is ready: the gyro bias is read now.
                 print("Keep the vehicle still out of the water until the camera is ready: "
                       "measuring the gyro bias.", flush=True)
@@ -853,7 +896,7 @@ def main(argv=None):
                 if args.mode == "sequence":
                     print(f"Sequence {args.sequence}: about {total_seconds(args.sequence_data):.0f} s in all, "
                           "thrusters off at the end.", flush=True)
-                if args.mode not in ("statue", "hoop"):  # camera missions print their own countdown
+                if args.mode not in CAMERA_MODES:  # camera missions print their own countdown
                     delay = getattr(mission, "start_delay_s", args.start_delay)
                     print(f"Countdown started: put the vehicle in the water now. The run starts in {delay:.0f} s.",
                           flush=True)

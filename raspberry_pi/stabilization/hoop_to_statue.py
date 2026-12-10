@@ -1,0 +1,346 @@
+"""Pass through the hoop, go back to the start near the surface, then find and touch Testudo:
+controlsd --mode hoop-statue.
+
+Three legs in one run, with one camera model (hoop_seg_v2 has the testudo class and the three hoop classes):
+
+    hoop      HoopMission exactly as --mode hoop runs it, from the countdown to the end of the blind pass.
+              It also ends this leg when its time limit (--hold-seconds) runs out; the run goes on anyway.
+    return    CLEAR      forward clear_s on the heading it passed through on, so the hull clears the far rim
+              before it turns
+              TURN_BACK  turn in place to the launch heading plus 180 deg, toward the start wall
+              RETURN     forward, holding that heading, until dead reckoning puts it back over the start
+              FACE       turn to the Testudo heading (--testudo-heading, from the launch heading)
+              From CLEAR on, the vehicle climbs: climb_N up on top of the hold for climb_s, then the hold
+              alone, so it crosses the tank near the surface, above the hoop and the other obstacles.
+    statue    StatueApproach's SCAN, APPROACH, TOUCH and BACK_OFF, unchanged, with --statue-seconds to find
+              and touch it. A Testudo seen during FACE starts APPROACH at once.
+
+Dead reckoning: there is no position sensor (the front and side sonars are not trusted), so the distance
+along the launch heading comes from the forward push sent. The steady speed is pass_speed_m_s per commit_N
+(0.085 m/s at 0.25 N, timed in the tank), reached through a first-order lag of m_eff times that gain. The
+odometer counts from the end of the still period, so the hoop leg's forward runs and back-ups both count.
+RETURN ends when the odometer is back at zero, or after return_max_s. --return-seconds replaces the odometer
+with a fixed time. Sway and drift are not counted.
+
+The hold is the push that kept the hoop leg's height: --buoyancy plus the learned trim and the height
+integral, clipped to hold_max_N. The climb is timed and not sonar-driven, since the down sonar answers on
+under 20% of pings and only the hoop search may use it.
+
+All six thrusters may run at once (control.max_active_thrusters 6), so the return leg heaves while it
+turns and moves forward. The heave still goes out as pulses, since a push under min_push_N per thruster
+does not spin the propellers.
+"""
+
+from dataclasses import dataclass, replace
+import math
+
+import numpy as np
+
+from .hoop_mission import HoopMission
+from .mathutil import wrap_pi
+from .statue_approach import ACTIVE, APPROACH, BACK_OFF, TOUCH, ApproachPlan, StatueApproach
+from .supervisor import ABORT, DONE
+
+CLEAR, TURN_BACK, RETURN, FACE = "CLEAR", "TURN_BACK", "RETURN", "FACE"
+RETURN_PHASES = (CLEAR, TURN_BACK, RETURN, FACE)
+
+
+@dataclass
+class ReturnPlan:
+    testudo_heading_deg: float = 0.0  # heading to face for the search, from the launch heading, + starboard
+    clear_s: float = 4.0  # forward past the hoop before turning: about 0.25 m
+    clear_N: float = 0.20
+    turn_rate_dps: float = 8.0  # the hoop mission's turn rate
+    turn_done_deg: float = 4.0  # heading within this and the turn stopped: the turn is done
+    turn_max_s: float = 45.0  # 180 deg at 8 deg/s is 23 s
+    return_N: float = 0.25  # forward on the way back: the commit push, about 0.085 m/s
+    return_s: float = None  # fixed return time; None: dead reckoning
+    return_max_s: float = 40.0  # most of the 2.13 m tank at 0.085 m/s
+    max_return_m: float = 1.7  # the odometer never asks for more than this: the tank is 2.13 m long
+    speed_per_N: float = 0.34  # m/s per newton of forward push: pass_speed_m_s / commit_N
+    climb_N: float = 0.12  # up, on top of the hold: about 0.03 m/s against 4 N per m/s of vertical drag
+    climb_s: float = 10.0  # about 0.3 m: from near the floor to about 0.5-0.6 m, under the 0.91 m surface
+    hold_max_N: float = 0.15
+
+
+class Odometer:
+    """Distance along the launch heading from the forward push sent, through a first-order lag."""
+
+    def __init__(self, speed_per_N, tau_s):
+        self.speed_per_N, self.tau_s = speed_per_N, max(tau_s, 1e-3)
+        self.axis_yaw = None
+        self.speed = self.along = 0.0
+        self.last = None
+
+    def start(self, now, axis_yaw):
+        self.axis_yaw, self.speed, self.along, self.last = axis_yaw, 0.0, 0.0, now
+
+    def update(self, now, surge_N, yaw):
+        if self.axis_yaw is None:
+            return
+        dt = 0.0 if self.last is None else max(0.0, min(0.1, now - self.last))
+        self.last = now
+        self.speed += (self.speed_per_N * surge_N - self.speed) * min(1.0, dt / self.tau_s)
+        self.along += self.speed * math.cos(wrap_pi(yaw - self.axis_yaw)) * dt
+
+
+class ReturnThenStatue(StatueApproach):
+    """The return leg, then the statue mission's search and touch. begin() starts it mid-run."""
+
+    active_phases = ACTIVE + RETURN_PHASES
+    committed_phases = (TOUCH, BACK_OFF) + RETURN_PHASES  # no camera pause and no time limit on the way back
+    sign_check_phases = ()  # the yaw sign is known (--yaw-sign); the check flipped it wrongly on 2026-12-09
+
+    def __init__(self, stabilizer, vision, plan, back=None, odometer=None):
+        super().__init__(stabilizer, vision, plan)
+        self.back = back or ReturnPlan()
+        self.odometer = odometer
+        p = self.plan
+        # The hoop mission's gentler turn for the return phases
+        self.return_yaw = replace(p, max_rate_dps=self.back.turn_rate_dps, max_yaw_torque_Nm=0.024,
+                                  brake_torque_Nm=0.026)
+        self.hold_N = 0.0
+        self.climb_until = None
+        self.launch_yaw = self.clear_yaw = self.back_yaw = self.testudo_yaw = None
+        self.return_distance_m = None
+        self.return_until = self.return_target = None
+
+    def begin(self, now, launch_yaw, hold_N, reason):
+        """Take over from the hoop leg: the camera is running and the vehicle settled long ago."""
+        b = self.back
+        self.launch_yaw = launch_yaw
+        self.clear_yaw = self.stab.attitude.yaw  # the heading the blind pass went through on
+        self.back_yaw = wrap_pi(launch_yaw + math.pi)
+        self.testudo_yaw = wrap_pi(launch_yaw + math.radians(b.testudo_heading_deg))
+        self.hold_N = float(np.clip(hold_N, -b.hold_max_N, b.hold_max_N))
+        self.plan = replace(self.plan, buoyancy_N=self.hold_N)  # the statue phases hold height with it too
+        self.climb_until = now + b.climb_s
+        self.first_message_at = self.last_message_at = now
+        self.navigation_started_at = now  # restarted when the search starts
+        self.goal_yaw = None
+        self._enter(CLEAR, now, reason + f"; clearing the hoop for {b.clear_s:g} s and climbing "
+                                         f"(hold {self.hold_N:+.3f} N, + down)")
+        print(f"return leg: hold {self.hold_N:+.3f} N (+ down), climbing {b.climb_N:g} N for {b.climb_s:g} s, "
+              f"then back to the start and facing {b.testudo_heading_deg:+g} deg from the launch heading",
+              flush=True)
+
+    # Turn rate: the gentler plan in the return phases ----------------------------------
+
+    @property
+    def _yaw_plan(self):
+        return self.return_yaw if self.mode in RETURN_PHASES else super()._yaw_plan
+
+    def _turn_rate(self, goal):
+        error = wrap_pi(goal - self.stab.attitude.yaw)
+        if abs(error) < math.radians(1.0):
+            return 0.0
+        limit = math.radians(self.back.turn_rate_dps)
+        return max(-limit, min(limit, self.plan.heading_gain * error))
+
+    def _vertical_push(self, now):
+        """+ down: the hold, less the climb push while the climb lasts."""
+        climbing = self.climb_until is not None and now < self.climb_until
+        return self.hold_N - (self.back.climb_N if climbing else 0.0)
+
+    def _move(self, now, goal, surge):
+        """Turn toward goal and push forward on T1 and T2, with the vertical push on T3-T5 at the same time."""
+        extra = self._horizontal(now, self._turn_rate(goal), surge)
+        self.heave = self._vertical_push(now)
+        self.heave_sent = self.heave_pulse(now, self.heave)
+        extra[2] = self.heave_sent
+        return extra
+
+    def _turned(self, now, goal):
+        return (abs(wrap_pi(goal - self.stab.attitude.yaw)) < math.radians(self.back.turn_done_deg)
+                and self._stopped(now))
+
+    # Phases ----------------------------------------------------------------------------
+
+    def _control(self, now):
+        if self.mode not in RETURN_PHASES:
+            return super()._control(now)
+        self._measure_rate(now)
+        extra = self._return_step(now)
+        if self.mode not in self.active_phases:
+            return self._idle(now)
+        self.controlling = True
+        percents, self.last_info = self.stab.step(now, control_position=False, extra_wrench=extra)
+        return percents
+
+    def _return_step(self, now):
+        b = self.back
+        elapsed = now - self.mode_since
+        if self.mode == CLEAR:
+            if elapsed < b.clear_s:
+                return self._move(now, self.clear_yaw, b.clear_N)
+            self._enter(TURN_BACK, now, f"clear of the hoop: turning to {math.degrees(self.back_yaw):.0f} deg, "
+                                        "back toward the start")
+        if self.mode == TURN_BACK:
+            if self._turned(now, self.back_yaw) or elapsed >= b.turn_max_s:
+                self._start_return(now)
+            else:
+                return self._move(now, self.back_yaw, 0.0)
+        if self.mode == RETURN:
+            if self._returned(now):
+                self._enter(FACE, now, f"back at the start (odometer {self._along():+.2f} m): turning to "
+                                       f"{math.degrees(self.testudo_yaw):.0f} deg to look for Testudo")
+            else:
+                error = abs(wrap_pi(self.back_yaw - self.stab.attitude.yaw))
+                surge = b.return_N * min(1.0, max(0.0, 2.0 - 2.0 * error / math.radians(self.plan.align_deg)))
+                return self._move(now, self.back_yaw, surge)
+        # FACE
+        if self._turned(now, self.testudo_yaw) or now - self.mode_since >= b.turn_max_s:
+            return self._start_search(now, "facing Testudo's heading: looking ahead, then sweeping")
+        return self._move(now, self.testudo_yaw, 0.0)
+
+    def _along(self):
+        return 0.0 if self.odometer is None else self.odometer.along
+
+    def _start_return(self, now):
+        b = self.back
+        if b.return_s is not None:
+            self.return_distance_m = self.return_target = None
+            self.return_until = now + b.return_s
+            how = f"for {b.return_s:g} s"
+        else:
+            # Back by what the odometer read out from the start, at most max_return_m
+            self.return_distance_m = float(np.clip(self._along(), 0.0, b.max_return_m))
+            self.return_target = self._along() - self.return_distance_m
+            speed = max(b.speed_per_N * b.return_N, 1e-3)
+            self.return_until = now + min(b.return_max_s, 1.5 * self.return_distance_m / speed + 5.0)
+            how = f"about {self.return_distance_m:.2f} m by dead reckoning"
+        self._enter(RETURN, now, f"heading back to the start, {how}, near the surface")
+
+    def _returned(self, now):
+        if now >= self.return_until:
+            return True
+        return self.return_target is not None and self._along() <= self.return_target
+
+    def _start_search(self, now, reason):
+        self.navigation_started_at = now
+        self.lift_next = None
+        self._start_scan(now, self.stab.attitude.yaw, 1.0, self.plan.look_ahead_s,
+                         reason + f"; navigating for up to {self.plan.run_s:g} s")
+        return self._horizontal(now, 0.0, 0.0)
+
+    def _on_sighting(self, now, sighting):
+        super()._on_sighting(now, sighting)
+        plan = self.plan
+        if self.mode == FACE and sum(self.seen) >= min(plan.confirm_frames, self.seen.maxlen):
+            self.navigation_started_at = now
+            self._enter(APPROACH, now, f"Testudo seen at {math.degrees(sighting.bearing):+.0f} deg while turning "
+                                       "to face it: approaching")
+
+    # Log and video -----------------------------------------------------------------------
+
+    def phase_text(self):
+        if self.mode not in RETURN_PHASES:
+            return super().phase_text()
+        text = self.mode
+        if self.climb_until is not None and (self.stab.last_step or 0.0) < self.climb_until:
+            text += " climbing"
+        if self.surge_sent:
+            text += " forward"
+        if self.mode == RETURN and self.odometer is not None:
+            text += f" | odometer {self.odometer.along:+.2f} m"
+        if self.paused:
+            text += f" | paused: {self.paused}"
+        return text
+
+    def log_fields(self):
+        deg = lambda v: None if v is None else round(math.degrees(v), 2)
+        now = self.stab.last_step or 0.0
+        return dict(super().log_fields(), return_hold_N=round(self.hold_N, 4),
+                    climbing=self.climb_until is not None and now < self.climb_until,
+                    back_yaw_deg=deg(self.back_yaw), testudo_yaw_deg=deg(self.testudo_yaw),
+                    return_distance_m=None if self.return_distance_m is None else round(self.return_distance_m, 3))
+
+
+class HoopThenStatue:
+    """controlsd mission: HoopMission, then ReturnThenStatue on the same stabilizer and camera inbox."""
+
+    exit_on_done = True
+
+    def __init__(self, stabilizer, vision, hoop_plan, statue_plan, back=None):
+        self.stab = stabilizer
+        self.hoop = HoopMission(stabilizer, vision, hoop_plan)
+        back = back or ReturnPlan(speed_per_N=hoop_plan.pass_speed_m_s / max(hoop_plan.commit_N, 1e-3))
+        tau = stabilizer.params["hydro"]["m_eff"][0] * back.speed_per_N  # m_eff over the drag the speed implies
+        self.odometer = Odometer(back.speed_per_N, tau)
+        self.statue = ReturnThenStatue(stabilizer, vision, statue_plan, back, self.odometer)
+        self.active = self.hoop
+        self.hoop_result = None
+
+    # controlsd reads and sets these on the mission
+    @property
+    def mode(self):
+        return self.active.mode
+
+    @property
+    def reason(self):
+        return self.active.reason
+
+    @property
+    def bench_bias(self):
+        return self.hoop.bench_bias
+
+    @bench_bias.setter
+    def bench_bias(self, value):
+        self.hoop.bench_bias = value
+
+    @property
+    def controlling(self):
+        return self.active.controlling
+
+    @property
+    def last_info(self):
+        return self.active.last_info
+
+    def arm(self, now):
+        self.active.arm(now)
+
+    def abort(self, now, reason):
+        self.active.abort(now, reason)
+
+    def record_imu(self, gyro_rad_s, accel_g):
+        self.active.record_imu(gyro_rad_s, accel_g)
+
+    def step(self, now, health):
+        mission = self.active
+        percents = mission.step(now, health)
+        hoop = self.hoop
+        if mission is hoop and self.odometer.axis_yaw is None and hoop.launch_yaw is not None:
+            self.odometer.start(now, hoop.launch_yaw)
+        self.odometer.update(now, mission.surge_sent if mission.controlling else 0.0, self.stab.attitude.yaw)
+        if mission is hoop and hoop.mode == DONE:
+            self._hand_over(now)
+        return percents
+
+    def _hand_over(self, now):
+        hoop = self.hoop
+        self.hoop_result = hoop.reason
+        hold = hoop.plan.buoyancy_N + hoop.trim_N + hoop.height_i
+        launch = hoop.launch_yaw if hoop.launch_yaw is not None else self.stab.attitude.yaw
+        print(f"hoop leg finished: {hoop.reason}. Odometer {self.odometer.along:+.2f} m along the launch "
+              f"heading.", flush=True)
+        self.statue.yaw_sign = hoop.yaw_sign
+        self.statue.bias_source = hoop.bias_source
+        self.statue.headings = hoop.headings  # frame-time heading lookup keeps its history
+        self.active = self.statue
+        self.statue.begin(now, launch, hold, f"hoop leg done ({hoop.reason})")
+
+    def phase_text(self):
+        return self.active.phase_text()
+
+    def log_fields(self):
+        fields = self.active.log_fields()
+        fields.update(leg="hoop" if self.active is self.hoop else "statue", hoop_result=self.hoop_result,
+                      odometer_m=round(self.odometer.along, 3), odometer_speed_m_s=round(self.odometer.speed, 3))
+        return fields
+
+
+def statue_plan_after_hoop(hoop_plan, run_s, any_statue=False):
+    """The statue mission's plan for the third leg: no lift bursts, since it starts near the surface."""
+    return replace(ApproachPlan(), run_s=run_s, any_statue=any_statue, focal_px=hoop_plan.focal_px,
+                   min_push_N=hoop_plan.min_push_N, yaw_sign=hoop_plan.yaw_sign, check_yaw_sign=False,
+                   scan_lift_N=0.0)

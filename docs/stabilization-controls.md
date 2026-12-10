@@ -753,6 +753,23 @@ Searching with no hoop in view, 0.03 N sinking, neutral or 0.03 N floating, sona
 
 These check the logic against a model, not the vehicle. The sideways and vertical dynamics, the surge speed, the reverse speed and the mask noise are all assumptions to measure in the tank. Time a 0.35 N push forward and in reverse over a taped 1 m before the first full pass, and run `--hoop-no-commit` first.
 
+**Hoop, then back to the start, then the statue.** `--mode hoop-statue` runs the hoop mission unchanged, returns to the start wall near the surface, and then runs the statue mission. One camera model covers both, since `hoop_seg_v2` has the testudo class. Start it the way the hoop run starts, at the start wall facing the hoop:
+
+```sh
+python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode hoop-statue --yaw-sign -1 --vision-no-hoop --buoyancy 0 --detach
+```
+
+1. Hoop leg: every hoop phase and flag as in `--mode hoop`, with `--hold-seconds` (200 s) as its time limit. The run goes on to the return leg when the blind pass ends or the time limit runs out.
+2. CLEAR: 0.20 N forward for 4 s on the heading of the blind pass, so the hull clears the far rim before it turns.
+3. TURN_BACK: turn in place at up to 8 deg/s to the launch heading plus 180 deg.
+4. RETURN: 0.25 N forward on that heading, about 0.085 m/s, until dead reckoning puts it back over the start. The odometer counts from the end of the still period: the forward push sent times 0.34 m/s per newton (`--hoop-pass-speed` over the 0.25 N commit push), through a 1.3 s lag, projected on the launch heading. It never asks for more than 1.7 m and gives up after 40 s. `--return-seconds N` drives for N seconds instead. Sway and drift are not counted.
+5. FACE: turn to `--testudo-heading` degrees from the launch heading, + to starboard (default 0, the heading it faced at the start). A Testudo seen on 3 of 5 frames during the turn starts APPROACH at once.
+6. Statue leg: the statue mission's SCAN, APPROACH, TOUCH and BACK_OFF, with `--statue-seconds` (200 s) to find and touch it, and no lift bursts while it sweeps.
+
+From CLEAR on, the vehicle climbs: `--return-climb` (0.12 N) up on top of the hold for `--return-climb-seconds` (10 s), about 0.3 m at the model's 4 N per m/s of vertical drag, then the hold alone. The hold is the push that kept the hoop leg's height: `--buoyancy`, the learned trim and the height integral, clipped to 0.15 N. The statue leg uses the same hold in place of `--buoyancy`. The climb is timed, not sonar-driven. Turning, forward and heave run at the same time in the return leg, since all six thrusters may run at once; the heave still goes out as pulses. The log adds `leg`, `hoop_result`, `odometer_m`, `return_hold_N`, `climbing` and `return_distance_m`.
+
+The odometer gain, the climb height and the hold are untested in the tank. Time the return in the first run and adjust `--return-seconds` or `--return-climb-seconds` if it stops short, hits the wall, or rises too far.
+
 **Find and touch the statue with the camera.** `--mode statue` uses the live camera to find the Testudo statue, steer to it and touch it, with no link in the water:
 
     python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode statue --detach
