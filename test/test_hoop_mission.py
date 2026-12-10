@@ -111,6 +111,33 @@ class StepTest(unittest.TestCase):
         self.assertAlmostEqual(self.mission.axis_yaw, 0.0, delta=math.radians(0.5))
         self.assertAlmostEqual(self.mission.lateral_m(), x, delta=0.005)
 
+    def test_consistent_parallax_can_correct_a_large_launch_heading_error(self):
+        m = self.mission
+        m.mode = LINE_UP
+        m.launch_yaw = m.axis_yaw = math.radians(75)
+        self.feed(0.1, target_message(0.1, parallax=None))
+        self.assertIsNone(m.y)
+        self.assertEqual(m.sway_sent, 0.0)
+        for i in range(2, 2 + m.plan.axis_min_samples):
+            self.feed(i / 10, target_message(i / 10))
+        self.assertAlmostEqual(m.axis_yaw, 0.0)
+        self.assertAlmostEqual(m.y, 0.0)
+
+    def test_clipped_opening_breaks_lineup_confirmation_and_stops_translation(self):
+        m = self.mission
+        m.mode = LINE_UP
+        m.trim_log.extend([(-3.0, 0.0), (0.0, 0.0)])
+        for t in (0.1, 0.2):
+            self.feed(t, target_message(t))
+        self.assertEqual(m.settled, 2)
+
+        self.feed(0.3, target_message(0.3, center=(640, 680), size=0.8, clipped=("bottom",)))
+        self.assertEqual(m.settled, 0)
+        self.assertEqual(m.z, 0.0)
+        self.assertEqual((m.heave_sent, m.sway_sent, m.surge_sent), (0.0, 0.0, 0.0))
+        self.feed(0.4, target_message(0.4))
+        self.assertEqual(m.mode, LINE_UP)
+
     def test_sway_goes_toward_the_axis_line(self):
         m = self.mission
         m.mode, m.mode_since = LINE_UP, 0.0
@@ -150,7 +177,7 @@ class StepTest(unittest.TestCase):
         m.trim_log.extend([(-3.0, -0.05), (0.0, -0.04)])  # agreeing to 0.01 N: more than 0.006 N apart
         self.feed(0.7, target_message(0.7, size=0.5))
         self.assertEqual(m.mode, LINE_UP)
-        m.mode_since = -31.0  # after 30 s twice the spread is accepted
+        m.mode_since = -m.plan.trim_wait_s  # past the wait, twice the spread is accepted
         for i in range(3):
             self.feed(0.8 + 0.1 * i, target_message(0.8 + 0.1 * i, size=0.5))
         self.assertEqual(m.mode, COMMIT)

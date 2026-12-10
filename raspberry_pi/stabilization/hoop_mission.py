@@ -23,11 +23,10 @@ centre, the outline's size and the rim parallax. It never uses the sonars. Phase
     LOST      lost from further away: hold the heading, then sweep around where it was.
 
 The hoop axis heading starts as the heading at the end of the still period, since the vehicle is put in
-the water roughly facing the hoop. Each frame with rim parallax gives its own estimate: a camera x to
-starboard of the axis line sees the hoop at asin(x / range) to port of the axis, and x / range is the
-parallax times the outline's angular radius. The axis heading is the mean of those over the last
-axis_window_s, once there are axis_min_samples; one more than axis_max_dev_deg from the launch heading is
-dropped as a bad frame.
+the water roughly facing the hoop. An unclipped opening with rim parallax gives its own estimate: a camera
+x to starboard of the axis line sees the hoop at asin(x / range) to port of the axis. Several mutually
+consistent estimates replace the launch heading. Without that agreement, the launch heading is only
+used for sideways corrections when it is close to the current line of sight.
 
 The down sonar, when it gives a reading that passes sonar_height.py's checks, holds the search height:
 in DESCEND, SCAN and BACK_UP an accepted reading more than sonar_deadband_m off scan_height_m starts a heave
@@ -77,22 +76,26 @@ class HoopPlan(ApproachPlan):
     settle_frames: int = 3
     heave_start_deg: float = 3.0  # under point_deg, so an opening that blocks the exit always starts a heave
     heave_stop_deg: float = 1.5
-    approach_N: float = 0.30
-    range_N: float = 0.20  # forward or back to hold the stand-off
+    max_rate_dps: float = 8.0
+    max_yaw_torque_Nm: float = 0.024
+    brake_torque_Nm: float = 0.026
+    pulse_s: float = 0.08
+    approach_N: float = 0.24
+    range_N: float = 0.16  # forward or back to hold the stand-off
     standoff_size: tuple = (0.45, 0.60)  # outline diameter over frame width: about 0.5-0.7 m at 53 deg of view
     heading_deadband_deg: float = 0.5  # pure pursuit: 1.5 deg would be 10 mm at 0.4 m
-    # LINE_UP and COMMIT work in millimetres at the hoop: an offset is the range times the angle, so the
-    # same angle means less the closer the vehicle gets. The 12.8 mm clearance budget is in millimetres.
-    aim_deg: float = 2.0  # pointing at the opening this well before a commit
+    # Stand-off tolerances are measured at the hoop. COMMIT continues to track the opening as it closes in.
+    aim_deg: float = 4.0
+    lineup_rate_dps: float = 4.0
     z_kp_N_per_m: float = 4.0  # heave: PD on the opening's height off the camera axis
-    z_kd_N_per_m_s: float = 6.0
+    z_kd_N_per_m_s: float = 3.0
     # A burst starts at the ready tolerance: a larger start would leave a band where the vehicle neither
     # corrects nor counts as ready, and the line-up would never end.
-    z_ready_m: float = 0.004
-    z_start_m: float = 0.004
-    z_stop_m: float = 0.002
+    z_ready_m: float = 0.008
+    z_start_m: float = 0.008
+    z_stop_m: float = 0.004
     commit_z_start_m: float = 0.005
-    fine_heave_N: float = 0.45
+    fine_heave_N: float = 0.25
     # A vehicle that sinks or floats drifts off the hoop's height during the blind pass, when T1 and T2 push
     # and heave cannot run with them: with the model's 4 N per m/s of vertical drag, every 0.001 N of error
     # drifts it 2.5 mm in 10 s. So the trim, the push that holds height, goes out as short heave pulses
@@ -107,15 +110,15 @@ class HoopPlan(ApproachPlan):
     trim_max_N: float = 0.25
     trim_stable_N: float = 0.006  # commit once the estimates of the last trim_stable_s agree to this
     trim_stable_s: float = 3.0
-    trim_wait_s: float = 30.0  # in LINE_UP: past this, accept estimates that agree to twice trim_stable_N
+    trim_wait_s: float = 18.0  # in LINE_UP: past this, accept estimates that agree to twice trim_stable_N
     y_kp_N_per_m: float = 4.0  # sway: PD on the distance off the axis line
-    y_kd_N_per_m_s: float = 6.0
-    y_ready_m: float = 0.008
-    y_start_m: float = 0.008
+    y_kd_N_per_m_s: float = 3.0
+    y_ready_m: float = 0.010
+    y_start_m: float = 0.010
     y_stop_m: float = 0.004
-    sway_N: float = 0.25
+    sway_N: float = 0.16
     settle_m_s: float = 0.005  # a burst ends only once the offset has also stopped moving
-    burst_max_s: float = 3.0  # then the next axis gets its turn
+    burst_max_s: float = 1.5  # then the next axis gets its turn
     turn_s: float = 1.0  # the turn's share after a burst that ran its full length
     burst_heading_deg: float = 6.0  # a burst stops when the heading drifts this far off the opening
     offset_alpha: float = 0.4  # alpha-beta filter on the offsets, per frame
@@ -123,7 +126,8 @@ class HoopPlan(ApproachPlan):
     max_offset_gap_s: float = 0.6
     axis_window_s: float = 2.0
     axis_min_samples: int = 5
-    axis_max_dev_deg: float = 30.0
+    axis_agreement_deg: float = 12.0
+    launch_axis_margin_deg: float = 30.0
     no_commit: bool = False  # end the run once lined up (--hoop-no-commit), for tank tests of the line-up
     # Search height from the down sonar, when it answers (sonar_height.py checks every reading)
     use_sonar: bool = True
@@ -206,6 +210,7 @@ class HoopMission(StatueApproach):
         p = self.plan
         self.seen = deque(maxlen=4)
         self.launch_yaw = self.axis_yaw = None
+        self.axis_measured = False
         self.axis_samples = deque()  # (frame time, axis heading estimate)
         self.counted_t = None
         self.settled = 0  # distinct frames meeting the current phase's exit test
@@ -263,9 +268,11 @@ class HoopMission(StatueApproach):
             return
         self.sighting = sighting
         self.goal_yaw = wrap_pi(self._yaw_at(sighting.t) + sighting.bearing)
-        if sighting.parallax is not None and sighting.source != "band" and self.mode in (POINT, LINE_UP, COMMIT):
+        opening_visible = not sighting.clipped and sighting.source in ("opening", "hole")
+        if opening_visible and sighting.parallax is not None and self.mode in (POINT, LINE_UP, COMMIT):
             self._add_axis_sample(sighting)
-        self._update_offsets(sighting)
+        if opening_visible or self.mode != LINE_UP:
+            self._update_offsets(sighting)
         if self.mode in (SCAN, LOST, BACK_UP) and sum(self.seen) >= self.plan.confirm_frames:
             self._enter_point(now, f"hoop seen at {math.degrees(sighting.bearing):+.0f} deg: pointing at it")
 
@@ -274,14 +281,18 @@ class HoopMission(StatueApproach):
         plan = self.plan
         ratio = float(np.clip(s.parallax[0] * math.tan(s.angular_radius), -0.9, 0.9))
         estimate = wrap_pi(self.goal_yaw + math.asin(ratio))
-        if abs(wrap_pi(estimate - self.launch_yaw)) > math.radians(plan.axis_max_dev_deg):
-            return
         self.axis_samples.append((s.t, estimate))
         while self.axis_samples and s.t - self.axis_samples[0][0] > plan.axis_window_s:
             self.axis_samples.popleft()
         if len(self.axis_samples) >= plan.axis_min_samples:
             angles = np.array([a for _, a in self.axis_samples])
-            self.axis_yaw = math.atan2(np.sin(angles).mean(), np.cos(angles).mean())
+            mean = math.atan2(np.sin(angles).mean(), np.cos(angles).mean())
+            spread = max(abs(wrap_pi(angle - mean)) for angle in angles)
+            if spread <= math.radians(plan.axis_agreement_deg):
+                if not self.axis_measured or abs(wrap_pi(mean - self.axis_yaw)) > math.radians(plan.axis_agreement_deg):
+                    self.y, self.y_rate = None, 0.0
+                self.axis_yaw = mean
+                self.axis_measured = True
 
     def _update_offsets(self, s):
         """Height and sideways offsets in metres and their rates, through an alpha-beta filter per axis.
@@ -291,7 +302,10 @@ class HoopMission(StatueApproach):
         """
         plan = self.plan
         z = s.range_m * math.tan(s.elevation)
-        y = self.lateral_m() if self.axis_yaw is not None else None
+        y = None
+        if self.axis_yaw is not None and (self.axis_measured or
+                abs(self.line_error()) <= math.radians(plan.launch_axis_margin_deg)):
+            y = self.lateral_m()
         dt = None if self.offset_t is None else s.t - self.offset_t
         if dt is None or not 0 < dt <= plan.max_offset_gap_s:
             self.z, self.z_rate = z, 0.0
@@ -602,7 +616,7 @@ class HoopMission(StatueApproach):
         current = self.burst_axis
         held = now - self.burst_since
         off = abs(wrap_pi(self.goal_yaw - self.stab.attitude.yaw)) > math.radians(plan.burst_heading_deg)
-        if off and (current is not None or self.turn_due):
+        if off:
             # T1 and T2 are off during a burst, so the vehicle drifts in yaw: turn back before the hoop leaves
             # the view, and start a fresh turn share
             chosen, self.turn_due = None, True
@@ -646,17 +660,26 @@ class HoopMission(StatueApproach):
 
     def _line_up(self, now, yaw, s):
         plan = self.plan
+        if s.clipped or s.source not in ("opening", "hole"):
+            self._count(False)
+            self.burst_axis = None
+            self.heave_pulse.reset()
+            self.sway_pulse.reset()
+            self.surge_pulse.reset()
+            return self._horizontal(now, self._heading_rate(self.goal_yaw), 0.0)
+
         wants = [axis for axis, ok in (
             ("heave", self._wants("heave", self.z, self.z_rate, plan.z_start_m, plan.z_stop_m)),
             ("sway", self._wants("sway", self.y, self.y_rate, plan.y_start_m, plan.y_stop_m))) if ok]
         axis = self._burst(now, wants)
-        if axis == "heave":
-            return self._fine_heave(now)
-        if axis == "sway":
+        if axis is not None:
+            self._count(False)
+            if axis == "heave":
+                return self._fine_heave(now)
             return self._fine_sway(now)
         error = wrap_pi(self.goal_yaw - yaw)
         pointing = (abs(error) < math.radians(plan.aim_deg) and not self.braking
-                    and abs(self.rate) < math.radians(plan.stopped_dps))
+                    and abs(self.rate) < math.radians(plan.lineup_rate_dps))
         surge = self._range_surge(s.fill, pointing, plan.range_N)
         ok = (pointing and self.y is not None and abs(self.y) < plan.y_ready_m and abs(self.z) < plan.z_ready_m
               and self.trim_ready(2.0 if now - self.mode_since > plan.trim_wait_s else 1.0)
