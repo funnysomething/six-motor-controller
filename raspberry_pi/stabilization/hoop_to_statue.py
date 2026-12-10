@@ -14,11 +14,13 @@ Three legs in one run, with one camera model (hoop_seg_v2 has the testudo class 
               BACK and FACE, so it stays near the surface, above the hoop and the other obstacles. surface_N
               is small: pressed against the surface it lifts about 3 cm3 of hull out of the water, and the
               thrusters stay under.
-    statue    StatueApproach's SCAN, SINK, APPROACH, TOUCH and BACK_OFF with --statue-seconds to find and
-              touch it, and two changes to SCAN: each sweep set goes +-90 deg around the heading (look ahead,
-              then to +90, then to -90), and after sweep_sets sets with no Testudo it turns full circles
-              counterclockwise (to port, seen from above) at the sweep rate until it sees it. A Testudo seen
-              during FACE starts APPROACH at once.
+    statue    StatueApproach's SINK, APPROACH, TOUCH and BACK_OFF with --statue-seconds to find and touch
+              it, and a different SCAN: look ahead, then turn counterclockwise (to port, seen from above) in
+              scan_step_deg steps at up to scan_step_rate_dps, stopping and looking for scan_pause_s after
+              each, full circle after full circle. The 53 deg view overlaps between 25 deg steps, and the
+              camera sees still frames at each stop. Each empty circle is followed by a SINK, at most
+              max_sinks times, then the steps go on. LOST also steps counterclockwise. A Testudo seen during
+              FACE starts APPROACH at once.
 
 Reflections: the camera runner labels left-wall mirror images with the pair rule (reflections.py), and the
 statue leg skips tracks labelled reflection, as --mode statue does. That rule leaves images of the water
@@ -71,7 +73,9 @@ class ReturnPlan:
     max_return_m: float = 1.7  # the odometer never asks for more than this: the tank is 2.13 m long
     speed_per_N: float = 0.34  # m/s per newton of forward push: pass_speed_m_s / commit_N
     reverse_speed_per_N: float = 0.29  # in reverse: the hoop back-up's 0.1 m/s at 0.35 N; untimed
-    sweep_sets: int = 2  # +-90 deg sweep sets before the full circles
+    scan_step_deg: float = 25.0  # counterclockwise per step of the Testudo scan
+    scan_step_rate_dps: float = 12.0  # turn rate during a step
+    scan_pause_s: float = 0.5  # still, looking, after each step has stopped
     climb_N: float = 0.12  # up, on top of the hold: about 0.03 m/s against 4 N per m/s of vertical drag
     climb_s: float = 10.0  # about 0.3 m: from near the floor to about 0.5-0.6 m, under the 0.91 m surface
     surface_N: float = 0.03  # up, on top of the hold, after the climb: about 7 mm/s up until the surface
@@ -124,9 +128,13 @@ class ReturnThenStatue(StatueApproach):
         self.return_until = self.return_target = None
         self.tilts = deque()  # (time, roll, pitch), for levelling camera angles at the frame's time
         self.surface_rejects = 0
-        self.spinning = False  # turning full circles after the sweep sets
-        self.spin_turned = 0.0  # rad turned to port since the circles began
-        self.circles = 0
+        self.spin_turned = 0.0  # rad turned counterclockwise by the scan steps, over the whole search
+        self.step_goal = 0.0  # spin_turned at which the current step ends
+        self.steps = self.circles = 0
+        p = self.plan
+        # Steps turn faster than the statue sweep's 5 deg/s, with the hoop return's torque caps
+        self.step_yaw = replace(self.scan_yaw, max_rate_dps=self.back.scan_step_rate_dps, max_yaw_torque_Nm=0.024,
+                                brake_torque_Nm=0.026, stopped_dps=2.0, stopped_hold_s=0.3, stop_max_s=2.0)
 
     def begin(self, now, launch_yaw, hold_N, reason):
         """Take over from the hoop leg: the camera is running and the vehicle settled long ago."""
@@ -150,7 +158,9 @@ class ReturnThenStatue(StatueApproach):
 
     @property
     def _yaw_plan(self):
-        return self.return_yaw if self.mode in RETURN_PHASES else super()._yaw_plan
+        if self.mode in RETURN_PHASES:
+            return self.return_yaw
+        return self.step_yaw if self.mode == SCAN else super()._yaw_plan
 
     def _turn_rate(self, goal):
         error = wrap_pi(goal - self.stab.attitude.yaw)
@@ -209,7 +219,8 @@ class ReturnThenStatue(StatueApproach):
                 return self._move(now, self.launch_yaw, -surge)
         # FACE
         if self._turned(now, self.testudo_yaw) or now - self.mode_since >= b.turn_max_s:
-            return self._start_search(now, "facing forward again: looking ahead, then sweeping +-90 deg")
+            return self._start_search(now, "facing forward again: looking ahead, then stepping counterclockwise "
+                                           f"{self.back.scan_step_deg:g} deg at a time")
         return self._move(now, self.testudo_yaw, 0.0)
 
     def _along(self):
@@ -242,27 +253,45 @@ class ReturnThenStatue(StatueApproach):
                          reason + f"; navigating for up to {self.plan.run_s:g} s")
         return self._horizontal(now, 0.0, 0.0)
 
-    # Scan: +-90 deg sweep sets, then full circles counterclockwise ---------------------
-
-    def _start_scan(self, now, centre_yaw, first_side, look_s, reason):
-        self.spinning = False
-        super()._start_scan(now, centre_yaw, first_side, look_s, reason)
+    # Scan: counterclockwise steps, full circle after full circle ----------------------
 
     def _scan(self, now, yaw):
-        if self.sweeps_done < self.back.sweep_sets:
-            return super()._scan(now, yaw)
-        if not self.spinning:
-            self.spinning, self.spin_turned, self.circles = True, 0.0, 0
-            self.scan_last_yaw = yaw
-            self.reason = (f"no Testudo in {self.sweeps_done} sweep sets: turning full circles counterclockwise")
-            print(self.reason, flush=True)
+        """Look ahead, then step: turn scan_step_deg counterclockwise, stop, look scan_pause_s, repeat."""
+        b, plan = self.back, self.plan
         self.spin_turned -= wrap_pi(yaw - self.scan_last_yaw)  # turning to port is counterclockwise from above
         self.scan_last_yaw = yaw
+        if self.scan_stage == "look":
+            if now - self.scan_stage_since < self.look_s:
+                return self._horizontal(now, 0.0, 0.0)
+            self._next_step(now)
+        if self.scan_stage == "sweep":
+            if self.spin_turned < self.step_goal:
+                return self._horizontal(now, -math.radians(b.scan_step_rate_dps), 0.0)
+            self.scan_stage, self.scan_stage_since = "stop", now
+        if self.scan_stage == "stop":
+            if not (self._stopped(now) or now - self.scan_stage_since >= self.step_yaw.stop_max_s):
+                return self._horizontal(now, 0.0, 0.0)  # brake: the vehicle coasts after a turn
+            self.scan_stage, self.scan_stage_since = "pause", now
+        if now - self.scan_stage_since < b.scan_pause_s:  # pause: still frames for the camera
+            return self._horizontal(now, 0.0, 0.0)
         circles = int(self.spin_turned // (2 * math.pi))
         if circles > self.circles:
             self.circles = circles
-            self.reason = f"full circle {circles} done with no Testudo: turning on counterclockwise"
-        return self._horizontal(now, -math.radians(self.plan.scan_rate_dps), 0.0)
+            self.sweeps_done = circles
+            if self.sinks < plan.max_sinks:
+                self.sinks += 1
+                self._enter(SINK, now, f"circle {circles} found no Testudo: sinking {plan.sink_s:g} s")
+                return self._vertical(now, plan.sink_N)
+            self.reason = f"circle {circles} found no Testudo: stepping on counterclockwise"
+        self._next_step(now)
+        return self._horizontal(now, -math.radians(b.scan_step_rate_dps), 0.0)
+
+    def _next_step(self, now):
+        """The next step ends at the next multiple of scan_step_deg, so coasting past one does not add up."""
+        step = math.radians(self.back.scan_step_deg)
+        self.step_goal = (math.floor(self.spin_turned / step + 1e-6) + 1) * step
+        self.steps += 1
+        self.scan_stage, self.scan_stage_since = "sweep", now
 
     # Surface reflections ---------------------------------------------------------------
 
@@ -310,9 +339,10 @@ class ReturnThenStatue(StatueApproach):
 
     def phase_text(self):
         if self.mode not in RETURN_PHASES:
-            if self.mode == SCAN and self.spinning:
-                return f"SCAN full circle {self.circles + 1} counterclockwise" + (
-                    f" | paused: {self.paused}" if self.paused else "")
+            if self.mode == SCAN:
+                what = "look" if self.scan_stage == "look" else (
+                    f"step {self.steps} counterclockwise" + ("" if self.scan_stage == "sweep" else f" {self.scan_stage}"))
+                return f"SCAN {what}, circle {self.circles + 1}" + (f" | paused: {self.paused}" if self.paused else "")
             return super().phase_text()
         text = self.mode
         if self.climb_until is not None and (self.stab.last_step or 0.0) < self.climb_until:
@@ -330,7 +360,8 @@ class ReturnThenStatue(StatueApproach):
         now = self.stab.last_step or 0.0
         return dict(super().log_fields(), return_hold_N=round(self.hold_N, 4),
                     climbing=self.climb_until is not None and now < self.climb_until,
-                    testudo_yaw_deg=deg(self.testudo_yaw), scan_circles=self.circles if self.spinning else None,
+                    testudo_yaw_deg=deg(self.testudo_yaw), scan_steps=self.steps, scan_circles=self.circles,
+                    scan_turned_deg=round(math.degrees(self.spin_turned), 1),
                     return_distance_m=None if self.return_distance_m is None else round(self.return_distance_m, 3),
                     surface_reflections_dropped=self.surface_rejects)
 
@@ -433,8 +464,7 @@ def levelled_elevation(dx_px, dy_px, focal_px, roll, pitch):
 
 
 def statue_plan_after_hoop(hoop_plan, run_s, any_statue=False):
-    """The statue mission's plan for the third leg: +-90 deg sweeps, and no lift bursts, since it starts
-    near the surface."""
+    """The statue mission's plan for the third leg: no lift bursts, since it starts near the surface."""
     return replace(ApproachPlan(), run_s=run_s, any_statue=any_statue, focal_px=hoop_plan.focal_px,
                    min_push_N=hoop_plan.min_push_N, yaw_sign=hoop_plan.yaw_sign, check_yaw_sign=False,
-                   scan_lift_N=0.0, sweep_deg=(90.0,))
+                   scan_lift_N=0.0)

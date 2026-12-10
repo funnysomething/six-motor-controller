@@ -649,7 +649,7 @@ def main(argv=None):
                              f"{ReturnPlan.surface_N:g})")
     parser.add_argument("--statue-seconds", type=float,
                         help="hoop-statue mode: time to find and touch Testudo once back at the start "
-                             "(default 300: two sweep sets with their sinks take about 130 s, then 72 s a circle; "
+                             "(default 300: about 60 s a circle of 25 deg steps, plus a 3 s sink after each of the first two; "
                              "--hold-seconds is the hoop leg's time)")
     args = parser.parse_args(argv)
     if args.mode in ("hoop", "hoop-statue"):
