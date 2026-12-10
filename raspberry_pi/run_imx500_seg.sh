@@ -6,7 +6,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODEL_DIR="${IMX500_SEG_MODEL_DIR:-$ROOT/testudo_training/runs/underwater_seg_trial_imx/best_imx_model}"
+# hoop_seg_v2: the underwater_seg_trial model fine-tuned on the 2026-12-08 hoop frames (HOOP_RETRAIN.md).
+# IMX500_SEG_MODEL_DIR=$PWD/testudo_training/runs/underwater_seg_trial_imx/best_imx_model goes back to the old one.
+MODEL_DIR="${IMX500_SEG_MODEL_DIR:-$ROOT/testudo_training/runs/hoop_seg_v2_imx/best_imx_model}"
 RPK="$MODEL_DIR/rpk/network.rpk"
 PYTHON="${PYTHON:-/usr/bin/python3}"  # system Python: picamera2 comes from apt
 problems=0
