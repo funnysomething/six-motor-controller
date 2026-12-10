@@ -509,7 +509,7 @@ def main(argv=None):
     parser.add_argument("--legs", default=",".join(LEGS),
                         help=f"edges: legs in order, any of {', '.join(LEGS)} (default {','.join(LEGS)})")
     parser.add_argument("--max-active", type=int, choices=range(1, 7), metavar="1-6",
-                        help="most thrusters running at once for this run (default control.max_active_thrusters, 3)")
+                        help="most thrusters running at once for this run (default control.max_active_thrusters, 6: no cap)")
     parser.add_argument("--max-seconds", type=float,
                         help="time limit for the whole run in any mode, sequences included, counted from when "
                              "the camera is ready and the countdown starts (countdown and still period "

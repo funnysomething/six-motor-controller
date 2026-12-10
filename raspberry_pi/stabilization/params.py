@@ -100,7 +100,7 @@ DEFAULTS = {
         "max_speed_m_s": 0.10,
         "max_force_N": [1.5, 1.0, 2.0],
         # Thrusters allowed to run at once, to limit the battery current.
-        "max_active_thrusters": 3,
+        "max_active_thrusters": 6,  # no cap: every thruster may run at once (2026-12-09)
     },
 }
 

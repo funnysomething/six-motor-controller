@@ -174,8 +174,9 @@ class EstimationTest(unittest.TestCase):
 
 
 class ClosedLoopTest(unittest.TestCase):
-    def test_at_most_three_thrusters_run(self):
-        stab = Stabilizer(P.make_params())
+    def test_max_active_caps_the_running_thrusters(self):
+        # No cap by default since 2026-12-09; --max-active 3 still caps a run at 3
+        stab = Stabilizer(P.make_params({"control": {"max_active_thrusters": 3}}))
         stab.cancel_buoyancy_force = False
         most = 0
         for i in range(200):

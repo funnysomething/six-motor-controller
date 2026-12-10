@@ -91,7 +91,7 @@ class Stabilizer:
         # becomes at least the motor deadband in PWM, so noise would spin it.
         self.min_thrust = control.get("min_thrust_N", 0.02)
         # At most this many thrusters run in one step, to limit the current draw.
-        self.max_active = int(control.get("max_active_thrusters", 3))
+        self.max_active = int(control.get("max_active_thrusters", 6))
         self.integral = np.zeros(3)
         self.gyro = np.zeros(3)
         self.applied_forces = np.zeros(6)

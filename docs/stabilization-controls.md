@@ -668,7 +668,7 @@ python3 -m raspberry_pi.stabilization.runtime.controlsd --params imu.json --mode
 
 It uses the Stabilizer's position control. The position filter predicts motion from the thrust each thruster gave, through its thrust curve and the hydro mass and drag values, and corrects it with the three sonars. The filter's disturbance state takes up what that model misses. The motion model uses 0 N of buoyancy for this run unless `--buoyancy` gives another value. The attitude loop runs at 2.5 rad/s. An axis with no accepted sonar reading for 3 s gets no position force and its target stops, so the vehicle never pushes toward a wall it cannot see.
 
-At most 3 thrusters run at once unless `--max-active` allows more, and level comes first. A horizontal leg can pause while T3-T5 level the vehicle.
+All six thrusters may run at once (`control.max_active_thrusters`, 6 since 2026-12-09); `--max-active N` caps a run at N, and level comes first. A horizontal leg can pause while T3-T5 level the vehicle.
 
 After the run:
 
