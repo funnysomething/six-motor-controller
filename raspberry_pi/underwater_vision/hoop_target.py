@@ -9,6 +9,12 @@ of the opening. With the camera a distance x off the hoop axis, the opening's ce
 width away from the outline's centre, at any range (R is the hoop radius). Positive x is image right,
 positive y image down: a camera to the right of the axis line sees the opening shifted right.
 
+The network segments the inner wall of the band (hoop_inside) but rarely the outer wall. Well off the axis,
+the outer wall hides the inner wall on the near side, so only a crescent of band is left and the outline
+stops at the opening's edge on that side. Parallax then saturates near 1 however far off the axis the camera
+is. ring_coverage, the share of directions around the opening with band just outside it, tells the two
+cases apart: under about 0.75 the parallax gives the side of the axis the camera is on, not how far.
+
 All geometry runs on masks shrunk 4 times, which is about the network's own mask resolution (its
 prototypes are a quarter of the 640x480 input).
 """
@@ -34,6 +40,7 @@ class HoopTarget:
     parallax: Optional[tuple]  # (x/R, y/R), or None when either outline is clipped or the ring is too thin
     clipped: tuple  # frame edges the outline touches
     score: float  # best network score among the masks used
+    ring_coverage: Optional[float] = None  # share of directions around the opening with band outside it
 
     def to_dict(self):
         out = asdict(self)
@@ -42,6 +49,8 @@ class HoopTarget:
                 out[key] = [round(float(v), 4 if key == 'parallax' else 1) for v in out[key]]
         out['size'] = round(self.size, 4)
         out['score'] = round(self.score, 3)
+        if self.ring_coverage is not None:
+            out['ring_coverage'] = round(self.ring_coverage, 3)
         out['clipped'] = list(self.clipped)
         return out
 
@@ -96,6 +105,21 @@ def _outline(region):
     return (cx, cy, rx, ry) if plausible else box
 
 
+def _coverage(band, ellipse, rays=16, reach=(1.08, 1.6)):
+    """Share of rays from the opening's centre that meet band just outside the opening's ellipse."""
+    h, w = band.shape
+    cx, cy, rx, ry = ellipse
+    hits = 0
+    for k in range(rays):
+        a = 2 * math.pi * k / rays
+        for f in np.linspace(reach[0], reach[1], 6):
+            x, y = int(round(cx + f * rx * math.cos(a))), int(round(cy + f * ry * math.sin(a)))
+            if 0 <= x < w and 0 <= y < h and band[y, x]:
+                hits += 1
+                break
+    return hits / rays
+
+
 def _full(ellipse):
     cx, cy, rx, ry = ellipse
     return ((cx + .5) * SCALE - .5, (cy + .5) * SCALE - .5, rx * SCALE, ry * SCALE)
@@ -135,8 +159,9 @@ def extract(found, frame_size, min_area=.003, min_opening=.0015, min_ring_px=3.)
     clipped = _edges(whole)
     outer = _full(_outline(whole))
     inner = _full(_outline(opening)) if opening is not None else None
-    parallax = None
+    parallax = coverage = None
     if inner is not None and not clipped and not _edges(opening):
+        coverage = _coverage(region & ~opening, _outline(opening))
         ring_x, ring_y = outer[2] - inner[2], outer[3] - inner[3]
         if ring_x >= min_ring_px and ring_y >= min_ring_px:
             parallax = (float(np.clip((inner[0] - outer[0]) / ring_x, -1.5, 1.5)),
@@ -145,4 +170,4 @@ def extract(found, frame_size, min_area=.003, min_opening=.0015, min_ring_px=3.)
     return HoopTarget(center_px=tuple(float(v) for v in center), source=source,
                       size=float(2 * max(outer[2], outer[3]) / w), outer_px=tuple(float(v) for v in outer),
                       opening_px=None if inner is None else tuple(float(v) for v in inner), parallax=parallax,
-                      clipped=clipped, score=float(score))
+                      clipped=clipped, score=float(score), ring_coverage=coverage)

@@ -72,6 +72,18 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(len(data['outer_px']), 4)
 
 
+    def test_ring_coverage_tells_a_full_ring_from_a_crescent(self):
+        target = extract(view((0.0, 0.03, 0.0)), SIZE)
+        self.assertGreaterEqual(target.ring_coverage, 0.9)
+        found = view((0.0, 0.0, 0.0))
+        band = [d for d in found if d.name != 'hoop_opening'][0]
+        half = band.mask.copy()
+        half[:, :640] = False  # only the starboard half of the band: the crescent of a view well off the axis
+        crescent = [Detection(band.name, band.score, band.box, half)] + [d for d in found if d.name == 'hoop_opening']
+        target = extract(crescent, SIZE)
+        self.assertLess(target.ring_coverage, 0.75)
+        self.assertEqual(json.loads(json.dumps(target.to_dict()))['ring_coverage'], round(target.ring_coverage, 3))
+
 class ClassThresholdTest(unittest.TestCase):
     def test_hoop_classes_keep_weaker_masks(self):
         net = outputs(((0, 0, 100, 100), .3, 0), ((200, 200, 300, 300), .3, CLASSES.index('hoop_opening')))

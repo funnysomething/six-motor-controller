@@ -40,7 +40,7 @@ short heave pulses between the turning and forward pushes in every phase.
 """
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 import numpy as np
@@ -82,7 +82,20 @@ class HoopPlan(ApproachPlan):
     pulse_s: float = 0.08
     approach_N: float = 0.24
     range_N: float = 0.16  # forward or back to hold the stand-off
-    standoff_size: tuple = (0.45, 0.60)  # outline diameter over frame width: about 0.5-0.7 m at 53 deg of view
+    # outline diameter over frame width: about 0.6-0.77 m at 53 deg of view. The hoop then spans 23-28 deg of
+    # the 41 deg vertical view, which leaves room for about 9 deg of pitch before it clips (2026-12-09 tank
+    # run: 0.60 left 4 deg, and pitching 13 deg lost the opening)
+    standoff_size: tuple = (0.40, 0.50)
+    # Camera angles are levelled with the roll and pitch at the frame's time: pitching 6 deg in a heave burst
+    # moved the opening 6 deg in the image, which the old POINT heave chased (2026-12-09)
+    level_sightings: bool = True
+    # POINT heave: PD on the levelled height offset, the same both ways, ending once the height predicted
+    # point_heave_lead_s ahead (the camera's 0.3 s delay plus coasting) is inside heave_stop_deg
+    point_heave_N: float = 0.25
+    point_heave_lead_s: float = 0.6
+    # Band-only frames in LINE_UP and COMMIT: a crescent's centre lies 10-15 deg off the opening, so they do
+    # not move the heading goal. No opening for this long backs out to see the whole hoop.
+    opening_wait_s: float = 2.0
     heading_deadband_deg: float = 0.5  # pure pursuit: 1.5 deg would be 10 mm at 0.4 m
     # Stand-off tolerances are measured at the hoop. COMMIT continues to track the opening as it closes in.
     aim_deg: float = 4.0
@@ -127,6 +140,10 @@ class HoopPlan(ApproachPlan):
     axis_window_s: float = 2.0
     axis_min_samples: int = 5
     axis_agreement_deg: float = 12.0
+    # Parallax size is trusted only when band surrounds the opening (hoop_target.py ring_coverage); with a
+    # crescent it gives the side of the axis, capped to this, so the line-up moves toward the axis in steps
+    min_ring_coverage: float = 0.75
+    axis_max_parallax: float = 0.8
     launch_axis_margin_deg: float = 30.0
     no_commit: bool = False  # end the run once lined up (--hoop-no-commit), for tank tests of the line-up
     # Search height from the down sonar, when it answers (sonar_height.py checks every reading)
@@ -167,6 +184,12 @@ class HoopSighting:
     angular_radius: float  # rad, half the outline's height
     track_id: int = 0
     label: str = "hoop"
+    ring_coverage: object = None  # share of directions around the opening with band outside it, or None
+    image_elevation: object = None  # rad, before levelling with roll and pitch
+
+    @property
+    def has_opening(self):
+        return self.source in ("opening", "hole")
 
     @property
     def range_m(self):
@@ -185,11 +208,13 @@ def parse_target(message, focal_px):
         half_height = float(target["outer_px"][3])
         parallax = target.get("parallax")
         parallax = None if parallax is None else tuple(map(float, parallax))
+        coverage = target.get("ring_coverage")
+        coverage = None if coverage is None else float(coverage)
         sighting = HoopSighting(
             t=float(message["t"]), bearing=math.atan2(u - width / 2, focal),
             elevation=math.atan2(v - height / 2, focal), fill=float(target["size"]),
             clipped=tuple(target.get("clipped", ())), source=str(target.get("source", "")), parallax=parallax,
-            angular_radius=math.atan2(half_height, focal))
+            angular_radius=math.atan2(half_height, focal), ring_coverage=coverage)
     except (KeyError, ValueError, TypeError, IndexError):
         return None
     values = (sighting.bearing, sighting.elevation, sighting.fill, sighting.angular_radius) + (parallax or ())
@@ -202,7 +227,7 @@ class HoopMission(StatueApproach):
     active_phases = (SCAN, LOST, DESCEND, POINT, LINE_UP, COMMIT, BLIND, BACK_OUT, BACK_UP)
     approach_phases = (DESCEND, POINT, LINE_UP, COMMIT, BLIND, BACK_OUT, BACK_UP)
     committed_phases = (BLIND,)
-    sign_check_phases = (SCAN, POINT, LINE_UP, LOST)
+    sign_check_phases = ()  # the yaw sign is known (--yaw-sign -1): the check flipped it twice wrongly on 2026-12-09
     timeout_result = "hoop passage incomplete"
 
     def __init__(self, stabilizer, vision, plan=None):
@@ -212,6 +237,9 @@ class HoopMission(StatueApproach):
         self.launch_yaw = self.axis_yaw = None
         self.axis_measured = False
         self.axis_samples = deque()  # (frame time, axis heading estimate)
+        self.tilts = deque()  # (time, roll, pitch), for levelling camera angles at the frame's time
+        self.opening_at = None  # control time of the last frame with the opening in it
+        self.heave_sign = 1.0  # side of level the current POINT heave burst started on: + below
         self.counted_t = None
         self.settled = 0  # distinct frames meeting the current phase's exit test
         self.backups = 0
@@ -266,20 +294,58 @@ class HoopMission(StatueApproach):
         self.seen.append(sighting is not None)
         if sighting is None:
             return
+        sighting = self._level(sighting)
         self.sighting = sighting
-        self.goal_yaw = wrap_pi(self._yaw_at(sighting.t) + sighting.bearing)
-        opening_visible = not sighting.clipped and sighting.source in ("opening", "hole")
+        close = self.mode in (LINE_UP, COMMIT)
+        if sighting.has_opening:
+            self.opening_at = now
+        if sighting.has_opening or not close:
+            self.goal_yaw = wrap_pi(self._yaw_at(sighting.t) + sighting.bearing)
+        opening_visible = not sighting.clipped and sighting.has_opening
         if opening_visible and sighting.parallax is not None and self.mode in (POINT, LINE_UP, COMMIT):
             self._add_axis_sample(sighting)
-        if opening_visible or self.mode != LINE_UP:
+        if opening_visible or (self.mode == COMMIT and sighting.has_opening) or not close:
             self._update_offsets(sighting)
         if self.mode in (SCAN, LOST, BACK_UP) and sum(self.seen) >= self.plan.confirm_frames:
             self._enter_point(now, f"hoop seen at {math.degrees(sighting.bearing):+.0f} deg: pointing at it")
 
+    def _remember_heading(self, now):
+        super()._remember_heading(now)
+        roll, pitch, _ = self.stab.attitude.euler
+        self.tilts.append((now, roll, pitch))
+        while self.tilts and now - self.tilts[0][0] > 3.0:
+            self.tilts.popleft()
+
+    def _tilt_at(self, t):
+        if not self.tilts:
+            roll, pitch, _ = self.stab.attitude.euler
+            return roll, pitch
+        _, roll, pitch = min(self.tilts, key=lambda tilt: abs(tilt[0] - t))
+        return roll, pitch
+
+    def _level(self, s):
+        """The sighting with bearing and elevation measured from the level, not from the camera axis.
+
+        The camera turns with the hull, so a pitch of 6 deg moves the opening 6 deg in the image. The ray to
+        the opening is rotated by the roll, then the pitch at the frame's time (ZYX, body Z down).
+        """
+        if not self.plan.level_sightings:
+            return s
+        roll, pitch = self._tilt_at(s.t)
+        x, y, z = 1.0, math.tan(s.bearing), math.tan(s.elevation)
+        cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
+        y, z = cr * y - sr * z, sr * y + cr * z
+        x, z = cp * x + sp * z, -sp * x + cp * z
+        return replace(s, bearing=math.atan2(y, x), elevation=math.atan2(z, math.hypot(x, y)),
+                       image_elevation=s.elevation)
+
     def _add_axis_sample(self, s):
         """One axis heading estimate from rim parallax: the line of sight plus asin(x / range)."""
         plan = self.plan
-        ratio = float(np.clip(s.parallax[0] * math.tan(s.angular_radius), -0.9, 0.9))
+        px = s.parallax[0]
+        if s.ring_coverage is not None and s.ring_coverage < plan.min_ring_coverage:
+            px = float(np.clip(px, -plan.axis_max_parallax, plan.axis_max_parallax))  # a crescent: side only
+        ratio = float(np.clip(px * math.tan(s.angular_radius), -0.9, 0.9))
         estimate = wrap_pi(self.goal_yaw + math.asin(ratio))
         self.axis_samples.append((s.t, estimate))
         while self.axis_samples and s.t - self.axis_samples[0][0] > plan.axis_window_s:
@@ -477,25 +543,36 @@ class HoopMission(StatueApproach):
         return super()._vertical(now, down_N)
 
     def _heave(self, now, s, start_deg, stop_deg):
-        """A heave burst toward level with the opening, or None: the statue mission's bursts."""
+        """A heave burst toward level with the opening, or None.
+
+        PD on the filtered, levelled height offset z, the same push up and down, at most point_heave_N.
+        It ends once z predicted point_heave_lead_s ahead is within stop_deg of level or past it: the
+        camera reports 0.3 s late, and a burst that ran until the image showed level coasted 8-10 cm past
+        it in the 2026-12-09 run.
+        """
         plan = self.plan
+        if self.z is None:
+            return None
         heading_ok = abs(wrap_pi(self.goal_yaw - self.stab.attitude.yaw)) < math.radians(2 * plan.align_deg)
         if (self.heaving_since is None and heading_ok and now >= self.heave_rest_until
                 and abs(s.elevation) > math.radians(start_deg)):
-            self.heaving_since = now
+            self.heaving_since, self.heave_sign = now, math.copysign(1.0, self.z)
         if self.heaving_since is None:
             return None
-        if abs(s.elevation) < math.radians(stop_deg) or now - self.heaving_since > plan.heave_max_s:
+        ahead = self.z + self.z_rate * plan.point_heave_lead_s
+        if (ahead * self.heave_sign < s.range_m * math.tan(math.radians(stop_deg))
+                or now - self.heaving_since > plan.heave_max_s):
             self.heaving_since = None
-            self.heave_rest_until = now + plan.heave_rest_s  # T1 and T2 put the heading right
+            self.heave_rest_until = now + plan.heave_rest_s  # T1 and T2 put the heading right; the vehicle settles
             return None
-        scale = min(1.0, abs(s.elevation) / math.radians(2 * start_deg))
-        base = plan.heave_up_N if s.elevation < 0 else plan.heave_N
-        mag = base * max(0.75, scale)
-        if base >= 3 * plan.min_push_N:
-            mag = max(mag, 3 * plan.min_push_N)
+        force = plan.z_kp_N_per_m * self.z + plan.z_kd_N_per_m_s * self.z_rate + self.trim_N  # + down
         self.surge_pulse.reset()
-        return self._vertical(now, math.copysign(mag, s.elevation))
+        return self._vertical(now, float(np.clip(force, -plan.point_heave_N, plan.point_heave_N)))
+
+    def _opening_lost(self, now):
+        """True once LINE_UP or COMMIT has gone opening_wait_s with no frame showing the opening."""
+        since = self.mode_since if self.opening_at is None else max(self.opening_at, self.mode_since)
+        return now - since > self.plan.opening_wait_s
 
     # Phases ------------------------------------------------------------------------------
 
@@ -548,7 +625,8 @@ class HoopMission(StatueApproach):
             return self._horizontal(now, self._heading_rate(self.blind_yaw), plan.commit_N)
         s = self.sighting
         if self.mode == BACK_OUT:
-            if self._fresh(now) and s.t > self.mode_since and s.fill <= plan.standoff_size[1]:
+            if (self._fresh(now) and s.t > self.mode_since and s.fill <= plan.standoff_size[1]
+                    and s.has_opening and not s.clipped):
                 self._enter_point(now, "hoop back in view: pointing at it")
             elif elapsed >= plan.back_out_s:
                 self._enter(LOST, now, "hoop still not in view after backing out: holding heading")
@@ -660,7 +738,10 @@ class HoopMission(StatueApproach):
 
     def _line_up(self, now, yaw, s):
         plan = self.plan
-        if s.clipped or s.source not in ("opening", "hole"):
+        if s.clipped or not s.has_opening:
+            if self._opening_lost(now):
+                self._enter(BACK_OUT, now, f"no opening for {plan.opening_wait_s:g} s: backing out to see all of it")
+                return self._horizontal(now, self._heading_rate(self.goal_yaw), -plan.backup_N)
             self._count(False)
             self.burst_axis = None
             self.heave_pulse.reset()
@@ -698,7 +779,12 @@ class HoopMission(StatueApproach):
         plan = self.plan
         if s.fill >= plan.blind_size or (s.clipped and s.fill >= plan.blind_clipped_size):
             return self._start_blind(now, f"hoop fills {s.fill:.0%} of the frame: blind pass")
-        wants = ["heave"] if self._wants("heave", self.z, self.z_rate, plan.commit_z_start_m, plan.z_stop_m) else []
+        if not s.has_opening and self._opening_lost(now):
+            self._enter(BACK_OUT, now, f"no opening for {plan.opening_wait_s:g} s: backing out to see all of it")
+            return self._horizontal(now, self._heading_rate(self.goal_yaw), -plan.backup_N)
+        wants = []
+        if s.has_opening and self._wants("heave", self.z, self.z_rate, plan.commit_z_start_m, plan.z_stop_m):
+            wants = ["heave"]
         if self._burst(now, wants) == "heave":
             return self._fine_heave(now)
         error = wrap_pi(self.goal_yaw - yaw)
@@ -740,7 +826,8 @@ class HoopMission(StatueApproach):
         s = self.sighting
         deg = lambda v: None if v is None else round(math.degrees(v), 2)
         seen = None if s is None else dict(
-            t=s.t, bearing_deg=deg(s.bearing), elevation_deg=deg(s.elevation), size=round(s.fill, 3),
+            t=s.t, bearing_deg=deg(s.bearing), elevation_deg=deg(s.elevation),
+            image_elevation_deg=deg(s.image_elevation), ring_coverage=s.ring_coverage, size=round(s.fill, 3),
             range_m=round(s.range_m, 3), source=s.source, clipped=list(s.clipped),
             parallax=None if s.parallax is None else [round(v, 3) for v in s.parallax])
         line = None if self.axis_yaw is None or self.goal_yaw is None else self.line_error()

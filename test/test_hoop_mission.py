@@ -205,6 +205,74 @@ class StepTest(unittest.TestCase):
         self.assertEqual(m.mode, "LOST")
 
 
+    def test_pitch_is_taken_out_of_the_elevation(self):
+        # Nose up 6 deg with the opening on the image centre: the opening is 6 deg above level, not level
+        m = self.mission
+        m.mode = POINT
+        m.stab.attitude.q = q_from_euler(0.0, math.radians(6), 0.0)
+        self.feed(0.1, target_message(0.1))
+        self.assertAlmostEqual(math.degrees(m.sighting.elevation), -6.0, places=3)
+        self.assertAlmostEqual(m.sighting.image_elevation, 0.0)
+        self.assertLess(m.z, 0)  # the opening is above: heave up
+        m.plan.level_sightings = False
+        self.feed(0.2, target_message(0.2))
+        self.assertAlmostEqual(m.sighting.elevation, 0.0)
+
+    def test_point_heave_is_symmetric_and_stops_ahead_of_level(self):
+        m = self.mission
+        m.mode, m.mode_since = POINT, 0.0
+        below, above = (640, 480 + FOCAL * math.tan(math.radians(8))), (640, 480 - FOCAL * math.tan(math.radians(8)))
+        self.feed(0.1, target_message(0.1, center=below, size=0.45))
+        down = m.heave  # the push asked for; under 0.3 N it goes out as pulses
+        self.assertGreater(down, 0)
+        self.assertLessEqual(down, m.plan.point_heave_N + 1e-9)
+        m.heaving_since, m.heave_rest_until, m.offset_t = None, 0.0, None
+        self.feed(0.2, target_message(0.2, center=above, size=0.45))
+        self.assertAlmostEqual(m.heave, -down, delta=0.01)  # the same push up as down
+        # Closing on level fast: the height predicted ahead is already past level, so the burst ends now
+        m.heaving_since, m.heave_sign = 0.2, 1.0
+        m.z, m.z_rate, m.offset_t = 0.03, -0.10, 0.2
+        self.feed(0.25, target_message(0.25, center=(640, 480 + FOCAL * math.tan(math.radians(3.5))), size=0.45))
+        self.assertIsNone(m.heaving_since)
+        self.assertEqual(m.heave_sent, 0.0)  # no burst: T1 and T2 turn instead
+
+    def test_a_crescent_gives_the_side_of_the_axis_not_the_distance(self):
+        m = self.mission
+        m.mode = LINE_UP
+        for i in range(1, 1 + m.plan.axis_min_samples):
+            message = target_message(i / 10, parallax=(-1.4, 0.0))
+            message["hoop_target"]["ring_coverage"] = 0.4
+            self.feed(i / 10, message)
+        capped = m.axis_yaw
+        self.assertLess(capped, 0)  # port of the axis line: the axis lies to port of the line of sight
+        ratio = m.plan.axis_max_parallax * math.tan(m.sighting.angular_radius)
+        self.assertAlmostEqual(capped, -math.asin(ratio), places=4)
+        m.axis_samples.clear()
+        for i in range(10, 10 + m.plan.axis_min_samples):
+            message = target_message(i / 10, parallax=(-0.95, 0.0))
+            message["hoop_target"]["ring_coverage"] = 1.0  # a full ring: the size is trusted
+            self.feed(i / 10, message)
+        self.assertAlmostEqual(m.axis_yaw, -math.asin(0.95 * math.tan(m.sighting.angular_radius)), places=4)
+
+    def test_band_frames_hold_the_heading_then_back_out(self):
+        m = self.mission
+        m.mode, m.mode_since = LINE_UP, 0.0
+        self.feed(0.1, target_message(0.1, size=0.45))
+        goal = m.goal_yaw
+        self.feed(0.5, target_message(0.5, center=(900, 480), size=0.45, parallax=None, source="band"))
+        self.assertEqual(m.goal_yaw, goal)  # a crescent's centre does not move the heading goal
+        self.assertEqual(m.mode, LINE_UP)
+        self.feed(2.2, target_message(2.2, center=(900, 480), size=0.45, parallax=None, source="band"))
+        self.assertEqual(m.mode, "BACK_OUT")
+        self.assertLess(m.surge_sent, 0)
+        self.feed(2.4, target_message(2.4, center=(900, 480), size=0.45, parallax=None, source="band"))
+        self.assertEqual(m.mode, "BACK_OUT")  # only a whole opening ends the back-out
+        self.feed(2.6, target_message(2.6, size=0.45))
+        self.assertEqual(m.mode, POINT)
+
+    def test_yaw_sign_is_never_flipped_in_hoop_mode(self):
+        self.assertEqual(HoopMission.sign_check_phases, ())
+
 class HoopCamera:
     """The vehicle's camera on the plant: renders the hoop, extracts its target, delivers frames late."""
 
