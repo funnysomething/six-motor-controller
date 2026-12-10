@@ -32,8 +32,8 @@ odometer counts from the end of the still period, so the hoop leg's forward runs
 RETURN ends when the odometer is back at zero, or after return_max_s. --return-seconds replaces the odometer
 with a fixed time. Sway and drift are not counted.
 
-The hold is the push that kept the hoop leg's height: --buoyancy plus the learned trim and the height
-integral, clipped to hold_max_N. The climb is timed and not sonar-driven, since the down sonar answers on
+The hold is the push that kept the hoop leg's height: --buoyancy plus the height integral, clipped to
+hold_max_N. The climb is timed and not sonar-driven, since the down sonar answers on
 under 20% of pings and only the hoop search may use it.
 
 All six thrusters may run at once (control.max_active_thrusters 6), so the return leg heaves while it
@@ -375,7 +375,7 @@ class HoopThenStatue:
     def _hand_over(self, now):
         hoop = self.hoop
         self.hoop_result = hoop.reason
-        hold = hoop.plan.buoyancy_N + hoop.trim_N + hoop.height_i
+        hold = hoop.plan.buoyancy_N + hoop.height_i
         launch = hoop.launch_yaw if hoop.launch_yaw is not None else self.stab.attitude.yaw
         print(f"hoop leg finished: {hoop.reason}. Odometer {self.odometer.along:+.2f} m along the launch "
               f"heading.", flush=True)
