@@ -18,11 +18,14 @@ centre, the outline's size and the rim parallax. It never uses the sonars. Phase
     BLIND     the hoop fills the frame: forward on the last heading for a time from the last range,
               then DONE. Camera gaps and the time limit do not stop it.
 
-From POINT on the mission never pushes down. The hoop stands on the floor and the vehicle sinks slowly by
-itself, so height is lift only (_lift): the push that holds height plus a PD term on the opening's height
-off level, clipped to between nothing and point_lift_N up, sent as heave pulses between the turning and
-forward pushes. Too high, it eases off and the vehicle sinks; below the opening's centre, it lifts gently.
-BLIND keeps the lift COMMIT last sent.
+Height (_height_push) is gentle and keeps the vehicle low, since the hoop always stands on the floor. With
+the hoop in view (POINT, LINE_UP, COMMIT) it is a PD push toward level with the opening; while searching it
+is a PD push toward scan_height_m on an accepted down sonar height, or a light sink with none. Both add the
+hold: --buoyancy, the learned trim and a slow integral of the error, which learns the push that holds height
+on a vehicle that floats one run and sinks the next. The hold goes out in full and the correction on top of
+it is clipped to height_down_N down and height_up_N up; the sum goes out as heave pulses between the turning
+and forward pushes, so the turn never stops.
+A down sonar height under floor_guard_m allows no downward push. BLIND keeps the push COMMIT last sent.
     BACK_OUT  the hoop was lost while close but before it filled the frame: reverse until it is back.
     LOST      lost from further away: hold the heading, then sweep around where it was.
 
@@ -32,11 +35,9 @@ x to starboard of the axis line sees the hoop at asin(x / range) to port of the 
 consistent estimates replace the launch heading. Without that agreement, the launch heading is only
 used for sideways corrections when it is close to the current line of sight.
 
-The down sonar, when it gives a reading that passes sonar_height.py's checks, holds the search height:
-in DESCEND, SCAN and BACK_UP an accepted reading more than sonar_deadband_m off scan_height_m starts a heave
-burst toward it, and the height change between two readings with no burst between them adjusts the trim.
-DESCEND also stops early once the sonar shows the vehicle at the search height. With no accepted readings
-none of this runs, and the mission behaves as if it had no sonar. From POINT on, only the camera steers.
+The down sonar, when it gives a reading that passes sonar_height.py's checks, sets the search height (above)
+and stops DESCEND early once the vehicle is at the search height. Every down sonar reading in the run also
+updates the shortest distance to the floor seen, printed at the end and logged as down_sonar_min_m.
 
 Turning and forward use T1 and T2, heave T3-T5, and sway T6 with T3 and T4 holding roll. Only one of the
 three runs at a time, so the run keeps to 3 thrusters at once. The height trim, plus --buoyancy, goes out as
@@ -53,7 +54,7 @@ from .control import Target
 from .mathutil import wrap_pi
 from .sonar_height import SonarHeight, SonarHeightConfig
 from .statue_approach import LOST, SCAN, ApproachPlan, Pulser, StatueApproach
-from .supervisor import DONE
+from .supervisor import ABORT, DONE
 
 DESCEND, POINT, LINE_UP, COMMIT, BLIND, BACK_OUT, BACK_UP = (
     "DESCEND", "POINT", "LINE_UP", "COMMIT", "BLIND", "BACK_OUT", "BACK_UP")
@@ -93,13 +94,19 @@ class HoopPlan(ApproachPlan):
     # Camera angles are levelled with the roll and pitch at the frame's time: pitching 6 deg in a heave burst
     # moved the opening 6 deg in the image, which the old POINT heave chased (2026-12-09)
     level_sightings: bool = True
-    # POINT height: lift only, sent as heave pulses between the turning steps, so the turn never stops. The
-    # vehicle sinks slowly by itself: too high, the lift eases off and it sinks; too low, it lifts gently.
-    # Heave bursts of 0.25 N each way overshot by 10-12 deg, and with T1 and T2 off in a burst the heading
-    # coasted 10-25 deg past the opening; POINT took 33 s (2026-12-09 22:21).
-    point_lift_N: float = 0.15  # most lift, including the --buoyancy hold
-    point_kp_N_per_m: float = 1.5
-    point_kd_N_per_m_s: float = 3.0
+    # Height: gentle both ways, low in the tank (module docstring). The 2026-12-09 22:38 run, lift only with
+    # --buoyancy -0.08, floated up toward the surface over the whole run while the camera showed the opening
+    # 8-26 deg below; the 22:21 run's 0.25 N heave bursts overshot by 10-12 deg.
+    height_down_N: float = 0.10
+    height_up_N: float = 0.15
+    height_kp_N_per_m: float = 1.5  # camera: on the opening's levelled height offset
+    height_kd_N_per_m_s: float = 3.0
+    height_ki_N_per_m_s: float = 0.05  # learns about 0.1 N in 10 s at 0.2 m off
+    height_i_max_N: float = 0.15
+    search_sink_N: float = 0.06  # searching with no sonar height: sink gently toward the floor
+    sonar_kp_N_per_m: float = 1.0  # searching: on the down sonar height minus scan_height_m
+    sonar_fresh_s: float = 3.0  # a sonar height this old still steers
+    floor_guard_m: float = 0.12  # a sonar height under this allows no downward push
     # A frame whose hoop is over outlier_bearing_deg from the last outlier_window_s of sightings, or over
     # outlier_size_ratio bigger or smaller than the last one, is ignored unless outlier_confirm frames in a row agree with each
     # other. The retrained model marked patches of the blue wall as the opening at 1-1.9 frame widths, and
@@ -165,30 +172,15 @@ class HoopPlan(ApproachPlan):
     use_sonar: bool = True
     scan_height_m: float = 0.20  # vehicle centre above the floor while searching; the hoop's centre is at 0.15 m
     sonar_deadband_m: float = 0.03
-    sonar_heave_N: float = 0.25
-    sonar_heave_speed_m_s: float = 0.05  # assumed vertical speed under sonar_heave_N: sets the burst length
-    sonar_burst_share: float = 0.5  # each burst covers this share of the error: the vehicle coasts on after it,
-    # and the next reading, seconds later, finishes the job
-    sonar_burst_min_s: float = 0.4
-    sonar_burst_max_s: float = 1.5  # T1 and T2 are off in a burst: the sweep drifts back 4-13 deg in 2.5 s
-    # After a burst the sweep turns for at least this long before the next one. On 2026-12-09 21:57 a burst
-    # every 3-5 s undid each leg's progress, so the sweep kept starting its starboard leg again.
-    sonar_burst_gap_s: float = 6.0
     # A searching vehicle is not this high: the same run read a steady 0.81 m (0.90 m, the water depth) for
     # 15 s while the camera showed it below the hoop, and heaved down toward 0.20 m all that time.
     sonar_max_height_m: float = 0.75
     # The drift between two readings adjusts the trim, but each reading is off by a few centimetres and a
     # burst's motion lasts after it ends, so: small steps, readings well apart, and none soon after a burst.
-    sonar_trim_gain: float = 0.3  # share of drag x measured drift rate added to the trim per pair of readings
-    sonar_trim_step_N: float = 0.01  # at most this much per pair
-    sonar_drift_min_s: float = 3.0  # readings closer together than this say too little about the drift
-    sonar_drift_max_s: float = 15.0
-    sonar_settle_s: float = 2.0  # after a burst ends, before a reading counts toward the drift
-    # COMMIT and BLIND
-    commit_N: float = 0.35
+    commit_N: float = 0.25  # gentler than the 0.35 N before 2026-12-09 22:45
     blind_size: float = 0.90
     blind_clipped_size: float = 0.70  # clipped, or lost, this close: it is filling the frame
-    pass_speed_m_s: float = 0.10  # forward speed under commit_N; time it in the tank
+    pass_speed_m_s: float = 0.085  # forward speed under commit_N, scaled from 0.10 m/s at 0.35 N; time it in the tank
     rear_clearance_m: float = 0.58  # 0.11 m band, 0.42 m hull and 0.05 m beyond the far rim
 
 
@@ -285,10 +277,11 @@ class HoopMission(StatueApproach):
         self.old_runner = False
         self.sonar = SonarHeight(SonarHeightConfig(max_height_m=p.sonar_max_height_m))
         self.sonar_reason = None  # what happened to the last down sonar report
-        self.sonar_prev = None  # (measured_at, height, bursts so far) of the last reading used in the search
-        self.sonar_bursts = 0
-        self.sonar_burst_until = 0.0
-        self.sonar_burst_force = 0.0
+        self.height_i = 0.0  # N, + down: the integral of the height error
+        self.height_t = None  # time of the last integral update
+        self.height_push = 0.0  # N, + down: the last vertical push sent for height
+        self.floor_min = None  # (vertical distance, raw range, tilt deg, time, phase): the shortest down reading
+        self.floor_min_printed = math.inf
         if p.use_sonar:
             stabilizer.sonar_listener = self._on_sonar
 
@@ -530,37 +523,29 @@ class HoopMission(StatueApproach):
             return
         now = self.stab.last_step or 0.0
         roll, pitch, _ = self.stab.attitude.euler
-        self.sonar_reason = self.sonar.add(now - age_s, range_m, max(abs(roll), abs(pitch)), now)
-        if self.sonar_reason == "accepted" and self.mode in (SCAN, BACK_UP):
-            self._sonar_correct(now, *self.sonar.height(now))
+        tilt = max(abs(roll), abs(pitch))
+        self.sonar_reason = self.sonar.add(now - age_s, range_m, tilt, now)
+        self._note_floor(now, range_m, tilt)
 
-    def _sonar_correct(self, now, measured_at, height):
-        """One accepted height while searching: adjust the trim from the drift, and heave back if far off."""
-        plan = self.plan
-        prev = self.sonar_prev
-        settled = self.sonar_burst_until + plan.sonar_settle_s
-        if prev is not None and prev[0] >= settled and measured_at >= settled:
-            if measured_at - prev[0] < plan.sonar_drift_min_s:
-                return self._sonar_heave(now, height)  # keep the earlier reading as the start of the drift
-            if measured_at - prev[0] <= plan.sonar_drift_max_s:
-                rate = (height - prev[1]) / (measured_at - prev[0])  # + rising: push down more
-                drag = self.stab.params["hydro"]["drag_lin"][2]
-                step = float(np.clip(plan.sonar_trim_gain * drag * rate, -plan.sonar_trim_step_N,
-                                     plan.sonar_trim_step_N))
-                self.trim_N = float(np.clip(self.trim_N + step, -plan.trim_max_N, plan.trim_max_N))
-        self.sonar_prev = (measured_at, height, self.sonar_bursts)
-        self._sonar_heave(now, height)
+    def _note_floor(self, now, range_m, tilt):
+        """Keep the shortest down sonar distance of the run, to learn where the tank floor is."""
+        if (range_m is None or not math.isfinite(range_m) or range_m <= 0 or self.mode not in self.active_phases
+                or tilt > math.radians(15)):
+            return
+        vertical = range_m * math.cos(tilt)
+        if self.floor_min is None or vertical < self.floor_min[0]:
+            self.floor_min = (vertical, range_m, math.degrees(tilt), now, self.mode)
+            if vertical <= self.floor_min_printed - 0.02:
+                self.floor_min_printed = vertical
+                print(f"down sonar: shortest so far {vertical:.3f} m to the floor (raw {range_m:.3f} m, "
+                      f"tilt {math.degrees(tilt):.0f} deg, {self.mode})", flush=True)
 
-    def _sonar_heave(self, now, height):
-        plan = self.plan
-        error = height - plan.scan_height_m  # + too high: push down
-        if abs(error) > plan.sonar_deadband_m and now >= self.sonar_burst_until + (
-                plan.sonar_burst_gap_s if self.sonar_bursts else 0.0):
-            self.sonar_burst_force = math.copysign(plan.sonar_heave_N, error)
-            self.sonar_burst_until = now + float(np.clip(plan.sonar_burst_share * abs(error) / plan.sonar_heave_speed_m_s,
-                                                         plan.sonar_burst_min_s, plan.sonar_burst_max_s))
-            self.sonar_bursts += 1
-            self.heave_pulse.reset()
+    def _enter(self, mode, now, reason=""):
+        super()._enter(mode, now, reason)
+        if mode in (DONE, ABORT) and self.floor_min is not None:
+            vertical, raw, tilt, t, phase = self.floor_min
+            print(f"down sonar: shortest distance to the floor this run {vertical:.3f} m (raw {raw:.3f} m, "
+                  f"tilt {tilt:.0f} deg, at {t:.1f} s in {phase})", flush=True)
 
     # Thruster set for sway ---------------------------------------------------------------
 
@@ -578,14 +563,14 @@ class HoopMission(StatueApproach):
         self.yaw_sent = self.surge_sent = self.heave_sent = 0.0
         self.sign_history.clear()
         self.sway_sent = self.sway_pulse(now, sway_N)
-        return np.array([0.0, self.sway_sent, self.plan.buoyancy_N + self.trim_N, 0, 0, 0])
+        return np.array([0.0, self.sway_sent, self._height_push(now), 0, 0, 0])
 
     def _horizontal(self, now, rate_ref, surge):
         """Turn and forward on T1 and T2, with the push that holds height (--buoyancy plus the learned trim)
         sent as heave pulses in between: T1 and T2 cannot run with T3-T5 under the 3-thruster limit, so a
         steady push mixed in with them would be cut. Every phase's turning steps come through here."""
         self.sway_sent = 0.0
-        hold = self.plan.buoyancy_N + self.trim_N if self.hold_override is None else self.hold_override
+        hold = self._height_push(now) if self.hold_override is None else self.hold_override
         self.hold_override = None
         if hold:
             pulse = self.trim_pulse(now, hold)
@@ -620,8 +605,6 @@ class HoopMission(StatueApproach):
         return self.plan.final_sweep_deg if self.wide else self.plan.sweep_deg
 
     def _scan(self, now, yaw):
-        if now < self.sonar_burst_until:  # the sweep's turn coasts meanwhile, as for the statue's lift bursts
-            return self._vertical(now, self.sonar_burst_force + self.trim_N)
         sweeps = self.sweeps_done
         extra = super()._scan(now, yaw)
         if self.sweeps_done > sweeps:
@@ -652,17 +635,10 @@ class HoopMission(StatueApproach):
                 self._scan_from_launch(now, "descended; looking ahead, then sweeping")
             return self._horizontal(now, 0.0, 0.0)
         if self.mode == BACK_UP:
-            if now < self.sonar_burst_until:
-                return self._vertical(now, self.sonar_burst_force + self.trim_N)
             if elapsed >= plan.backup_s:
                 self._scan_from_launch(now, f"backed up; sweeping again (set {self.sweeps_done + 1})", 0.0)
                 return self._horizontal(now, 0.0, 0.0)
             return self._horizontal(now, self._heading_rate(self.launch_yaw), -plan.backup_N)
-        self.hold_override = None
-        if self.mode in (POINT, LINE_UP, COMMIT):
-            self.hold_override = self._lift()
-        elif self.mode == BLIND and self.blind_hold is not None:
-            self.hold_override = self.blind_hold
         if self.mode == BLIND:
             if now >= self.blind_until:
                 self._enter(DONE, now, "through the hoop: blind pass finished on the timer")
@@ -729,15 +705,36 @@ class HoopMission(StatueApproach):
                 self._enter(LINE_UP, now, "pointing at the opening at the stand-off: lining up with the axis")
         return self._horizontal(now, self._heading_rate(self.goal_yaw), surge)
 
-    def _lift(self):
-        """Vertical push from POINT on, + down: the height hold plus PD on the offset, never down, at most
-        point_lift_N up."""
+    def _height_push(self, now):
+        """The vertical push for height, + down (module docstring)."""
         plan = self.plan
-        hold = plan.buoyancy_N + self.trim_N
-        if self.z is None:
-            return min(hold, 0.0)
-        push = hold + plan.point_kp_N_per_m * self.z + plan.point_kd_N_per_m_s * self.z_rate
-        return float(np.clip(push, -plan.point_lift_N, 0.0))
+        if self.mode == BLIND and self.blind_hold is not None:
+            return self.blind_hold
+        floor = self.sonar.height(now)
+        floor = None if floor is None or now - floor[0] > plan.sonar_fresh_s else floor[1]
+        error = None
+        if self.mode in (POINT, LINE_UP, COMMIT):
+            if self.z is not None and self._fresh(now):
+                error = self.z  # + the opening below: too high
+                pd = plan.height_kp_N_per_m * self.z + plan.height_kd_N_per_m_s * self.z_rate
+            else:
+                pd = 0.0
+        elif floor is not None:
+            error = floor - plan.scan_height_m
+            pd = plan.sonar_kp_N_per_m * error
+        else:
+            pd = plan.search_sink_N
+        dt = 0.0 if self.height_t is None else min(0.1, max(0.0, now - self.height_t))
+        self.height_t = now
+        if error is not None:
+            self.height_i = float(np.clip(self.height_i + plan.height_ki_N_per_m_s * error * dt,
+                                          -plan.height_i_max_N, plan.height_i_max_N))
+        # The learned hold goes out in full; only the correction on top of it is kept gentle
+        push = plan.buoyancy_N + self.trim_N + self.height_i + float(np.clip(pd, -plan.height_up_N, plan.height_down_N))
+        if floor is not None and floor < plan.floor_guard_m:
+            push = min(push, 0.0)
+        self.height_push = push
+        return push
 
     def line_error(self):
         """Line of sight minus axis heading, rad: + when the vehicle sits to port of the axis line."""
@@ -851,7 +848,7 @@ class HoopMission(StatueApproach):
     def _start_blind(self, now, reason):
         s, plan = self.sighting, self.plan
         self.blind_yaw = self.goal_yaw
-        self.blind_hold = self._lift()
+        self.blind_hold = self._height_push(now)
         self.blind_until = now + (s.range_m + plan.rear_clearance_m) / plan.pass_speed_m_s
         self.heaving_since = None
         self._enter(BLIND, now, reason + f" for {self.blind_until - now:.1f} s")
@@ -860,8 +857,6 @@ class HoopMission(StatueApproach):
     # Log and video -----------------------------------------------------------------------
 
     def phase_text(self):
-        if (self.stab.last_step or 0.0) < self.sonar_burst_until:
-            return f"{self.mode} | heave to search height (sonar)"
         if self.mode not in self.approach_phases:
             return super().phase_text()
         text = self.mode
@@ -898,6 +893,7 @@ class HoopMission(StatueApproach):
                     floor_height_m=None if self.sonar.height(self.stab.last_step or 0.0) is None
                     else round(self.sonar.height(self.stab.last_step or 0.0)[1], 3),
                     floor_sonar=self.sonar_reason, floor_sonar_counts=dict(self.sonar.counts),
-                    sonar_heave=(self.stab.last_step or 0.0) < self.sonar_burst_until,
+                    height_push_N=round(self.height_push, 4), height_i_N=round(self.height_i, 4),
+                    down_sonar_min_m=None if self.floor_min is None else round(self.floor_min[0], 3),
                     blind_left_s=None if self.blind_until is None or self.mode != BLIND
                     else round(self.blind_until - (self.stab.last_step or 0.0), 2))

@@ -220,27 +220,26 @@ class StepTest(unittest.TestCase):
         self.feed(0.2, target_message(0.2))
         self.assertAlmostEqual(m.sighting.elevation, 0.0)
 
-    def test_height_from_point_on_is_lift_only(self):
+    def test_height_with_the_hoop_in_view_is_gentle_both_ways_and_learns(self):
         m = self.mission
-        m.plan.buoyancy_N = -0.08  # --buoyancy -0.08: it sinks slowly
+        plan = m.plan
         m.mode, m.mode_since = POINT, 0.0
         above = (640, 480 - FOCAL * math.tan(math.radians(8)))  # the opening above: it is too low
         below = (640, 480 + FOCAL * math.tan(math.radians(8)))  # the opening below: it is too high
         self.feed(0.1, target_message(0.1, center=above, size=0.45))
-        lift = m._lift()
-        self.assertLess(lift, -0.08)  # more lift than the hold
-        self.assertGreaterEqual(lift, -m.plan.point_lift_N)
+        up = m._height_push(0.12)
+        self.assertLess(up, 0)
+        self.assertGreaterEqual(up, -plan.height_up_N + m.height_i - 1e-9)
         m.offset_t = None
         self.feed(0.2, target_message(0.2, center=below, size=0.45))
-        self.assertEqual(m._lift(), 0.0)  # never down: it eases off and sinks
+        down = m._height_push(0.22)
+        self.assertGreater(down, 0)  # down, gently
+        self.assertLessEqual(down, plan.height_down_N + m.height_i + 1e-9)  # the gentle correction plus what it learned
         self.assertIsNone(m.heaving_since)  # no heave bursts: the turn keeps running
-        pushes = []
-        for i in range(40):  # level with the opening: the hold goes out as pulses between turning steps
-            t = 0.3 + 0.02 * i
-            self.feed(t, target_message(round(t, 2), size=0.45))
-            pushes.append(m.heave_sent)
-        self.assertTrue(any(pushes))
-        self.assertTrue(all(p <= 0 for p in pushes))
+        for i in range(40):  # held too high: the integral learns to push down more
+            t = 0.3 + 0.1 * i
+            self.feed(t, target_message(round(t, 2), center=below, size=0.45))
+        self.assertGreater(m.height_i, 0.005)
 
     def test_a_jumping_sighting_is_ignored_until_it_repeats(self):
         m = self.mission
@@ -537,14 +536,14 @@ class DownSonarTest(unittest.TestCase):
         self.assertGreater(mission.sonar.counts["accepted"], 5)
         self.assertGreater(mission.sonar.counts["jump"] + mission.sonar.counts["unconfirmed"], 0)  # junk caught
         self.assertAlmostEqual(-plant.p[2], 0.20, delta=0.06)  # centre height at the end
-        self.assertLess(mission.trim_N, -0.005)  # learned to push up
+        self.assertLess(mission.height_i, -0.005)  # learned to push up
         _, plant, _ = self.search_heights(None, -0.03)
         self.assertLess(-plant.p[2], 0.12)  # without readings it sinks toward the floor
 
     def test_floating_vehicle_holds_the_search_height(self):
         mission, plant, _ = self.search_heights(self.TANK_SONAR, 0.03)
         self.assertAlmostEqual(-plant.p[2], 0.20, delta=0.06)
-        self.assertGreater(mission.trim_N, 0.005)  # learned to push down
+        self.assertGreater(mission.height_i, 0.005)  # learned to push down
 
     def test_only_the_down_sonar_and_only_when_asked(self):
         stab = Stabilizer(P.make_params())
@@ -563,27 +562,53 @@ class DownSonarTest(unittest.TestCase):
         self.assertFalse(off.plan.use_sonar)  # --no-sonar
         self.assertIsNone(off.stab.sonar_listener)
 
-    def test_water_depth_echo_is_impossible_and_bursts_leave_the_sweep_time(self):
+    def test_water_depth_echo_is_impossible(self):
         stab = Stabilizer(P.make_params())
         mission = HoopMission(stab, SimpleNamespace(poll=lambda: []))
         mission.mode = SCAN
-        for i, t in enumerate((1.0, 1.3, 1.6)):
+        for t in (1.0, 1.3, 1.6):
             stab.last_step = t
             mission._on_sonar(2, 0.81, 0.05)  # 0.90 m: the steady false echo of the 2026-12-09 21:57 run
         self.assertEqual(mission.sonar.counts["impossible"], 3)
-        self.assertEqual(mission.sonar_bursts, 0)
-        mission._sonar_heave(10.0, 0.40)
-        self.assertEqual(mission.sonar_bursts, 1)
-        self.assertLessEqual(mission.sonar_burst_until - 10.0, mission.plan.sonar_burst_max_s)
-        mission._sonar_heave(mission.sonar_burst_until + 1.0, 0.40)  # too soon after the last burst
-        self.assertEqual(mission.sonar_bursts, 1)
-        mission._sonar_heave(mission.sonar_burst_until + mission.plan.sonar_burst_gap_s, 0.40)
-        self.assertEqual(mission.sonar_bursts, 2)
+        self.assertIsNone(mission.sonar.height(1.6))
+
+    def test_search_height_is_gentle_both_ways_and_stays_off_the_floor(self):
+        stab = Stabilizer(P.make_params())
+        mission = HoopMission(stab, SimpleNamespace(poll=lambda: []))
+        plan = mission.plan
+        mission.mode = SCAN
+        self.assertAlmostEqual(mission._height_push(1.0), plan.search_sink_N)  # no sonar: sink gently
+        for t, height in ((2.0, 0.45), (2.3, 0.45)):  # accepted at 0.45 m: too high
+            stab.last_step = t
+            mission._on_sonar(2, height - 0.095, 0.0)
+        self.assertGreater(mission._height_push(2.4), 0)
+        self.assertLessEqual(mission._height_push(2.5), plan.height_down_N + mission.height_i + 1e-9)
+        for t in (10.0, 10.3):  # 0.10 m: near the floor, under floor_guard_m
+            stab.last_step = t
+            mission._on_sonar(2, 0.10 - 0.095 + 0.03, 0.0)
+        mission.sonar.track = (10.3, 0.10)
+        self.assertLess(mission._height_push(10.4), 0)  # up, gently
+        self.assertGreaterEqual(mission._height_push(10.5), -plan.height_up_N + mission.height_i - 1e-9)
+
+    def test_shortest_down_reading_is_kept_and_printed(self):
+        stab = Stabilizer(P.make_params())
+        mission = HoopMission(stab, SimpleNamespace(poll=lambda: []))
+        mission._on_sonar(2, 0.05, 0.0)  # before the run: out of the water, not counted
+        self.assertIsNone(mission.floor_min)
+        mission.mode = SCAN
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            for t, r in ((1.0, 0.40), (1.3, None), (1.6, 0.31), (1.9, 0.35)):
+                stab.last_step = t
+                mission._on_sonar(2, r, 0.0)
+            mission._enter(DONE, 2.0, "test")
+        self.assertAlmostEqual(mission.floor_min[0], 0.31)
+        self.assertIn("shortest distance to the floor this run 0.310 m", out.getvalue())
+        self.assertEqual(mission.log_fields()["down_sonar_min_m"], 0.31)
 
     def test_junk_alone_never_moves_it(self):
         mission, _, searching = self.search_heights(dict(valid=0.0, junk=0.05), 0.0)
-        self.assertEqual(mission.sonar_bursts, 0)
-        self.assertFalse(any(line["sonar_heave"] for line in searching))
+        self.assertEqual(mission.sonar.counts["accepted"], 0)
+        self.assertTrue(all(line["height_push_N"] <= mission.plan.search_sink_N + 1e-9 for line in searching))
 
     def test_pass_still_works_with_the_sonar_on(self):
         mission, _, lines, most, crossing = run_hoop(plant_hydro=dict(net_buoyancy_N=-0.03), sonar=self.TANK_SONAR)
