@@ -1,0 +1,314 @@
+{
+  "schema": 1,
+  "calibration_id": null,
+  "imu": {
+    "body_rotation": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        0
+      ],
+      [
+        0,
+        0,
+        1
+      ]
+    ],
+    "gyro_rotation": null,
+    "mag_rotation": null,
+    "gyro_bias_rad_s": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "accel_bias_g": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "accel_scale": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "mag_hard": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "mag_soft": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        1,
+        0
+      ],
+      [
+        0,
+        0,
+        1
+      ]
+    ],
+    "mag_motor_comp": [
+      [
+        -0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        -0.0,
+        -0.0
+      ],
+      [
+        -0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        -0.0,
+        -0.0
+      ],
+      [
+        -0.0,
+        -0.0,
+        -0.0,
+        0.0,
+        -0.0,
+        -0.0
+      ]
+    ],
+    "mag_trusted": false,
+    "verified": false
+  },
+  "sonar": {
+    "positions_m": [
+      [
+        0.2072,
+        0.065,
+        0.0
+      ],
+      [
+        0.0,
+        -0.127,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.095
+      ]
+    ],
+    "axes": [
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        -1,
+        0
+      ],
+      [
+        0,
+        0,
+        1
+      ]
+    ],
+    "valid_beam_deg": 7.5,
+    "heading_zero_rad": 0.0,
+    "esp32_sensor": [
+      1,
+      2,
+      3
+    ],
+    "verified": false
+  },
+  "thrusters": [
+    {
+      "id": 1,
+      "position": [
+        0.0,
+        0.104,
+        0.0
+      ],
+      "axis": [
+        1,
+        0,
+        0
+      ],
+      "spin": 1,
+      "forward_sign": 1
+    },
+    {
+      "id": 2,
+      "position": [
+        0.0,
+        -0.104,
+        0.0
+      ],
+      "axis": [
+        1,
+        0,
+        0
+      ],
+      "spin": -1,
+      "forward_sign": 1
+    },
+    {
+      "id": 3,
+      "position": [
+        0.125,
+        0.095,
+        0.0
+      ],
+      "axis": [
+        0,
+        0,
+        -1
+      ],
+      "spin": 1,
+      "forward_sign": -1
+    },
+    {
+      "id": 4,
+      "position": [
+        0.125,
+        -0.095,
+        0.0
+      ],
+      "axis": [
+        0,
+        0,
+        -1
+      ],
+      "spin": -1,
+      "forward_sign": -1
+    },
+    {
+      "id": 5,
+      "position": [
+        -0.125,
+        0.0,
+        0.0
+      ],
+      "axis": [
+        0,
+        0,
+        -1
+      ],
+      "spin": -1,
+      "forward_sign": -1
+    },
+    {
+      "id": 6,
+      "position": [
+        0.0,
+        0.0,
+        0.065
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "spin": 1,
+      "forward_sign": 1
+    }
+  ],
+  "motor": {
+    "max_forward_N": 2.0,
+    "max_percent": 50.0,
+    "reverse_ratio": 0.8,
+    "deadband_pct": 8.0,
+    "tau_s": 0.12,
+    "reversal_s": 0.5,
+    "pi_motor": [
+      1,
+      6,
+      3,
+      4,
+      2,
+      5
+    ],
+    "map_verified": true,
+    "polarity": [
+      1,
+      -1,
+      1,
+      1,
+      1,
+      -1
+    ],
+    "water_scale": [
+      1.0,
+      1.0,
+      1.0,
+      0.75,
+      1.0,
+      1.0
+    ],
+    "measured_reversal_s": null,
+    "verified": false
+  },
+  "hydro": {
+    "mass_kg": 3.2,
+    "net_buoyancy_N": 0.5,
+    "r_cb_m": [
+      0.0,
+      0.0,
+      -0.012
+    ],
+    "m_eff": [
+      3.9,
+      4.7,
+      5.0
+    ],
+    "i_eff": [
+      0.029,
+      0.07,
+      0.08
+    ],
+    "drag_lin": [
+      1.5,
+      3.5,
+      4.0
+    ],
+    "drag_quad": [
+      10.0,
+      24.0,
+      30.0
+    ],
+    "ang_drag_lin": [
+      0.08,
+      0.12,
+      0.15
+    ],
+    "ang_drag_quad": [
+      0.1,
+      0.18,
+      0.2
+    ],
+    "k_q_Nm_per_N": 0.002,
+    "verified": false
+  },
+  "control": {
+    "attitude_bandwidth_rad_s": 3.0,
+    "position_bandwidth_rad_s": 0.6,
+    "damping": 0.8,
+    "max_tilt_rate_rad_s": 0.52,
+    "max_speed_m_s": 0.1,
+    "max_force_N": [
+      1.5,
+      1.0,
+      2.0
+    ]
+  }
+}
