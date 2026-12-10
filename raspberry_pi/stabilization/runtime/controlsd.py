@@ -366,7 +366,8 @@ def build_mission(params, args):
             return HoopMission(stab, args.vision_inbox, hoop)
         back = ReturnPlan(testudo_heading_deg=args.testudo_heading, return_s=args.return_seconds,
                           speed_per_N=hoop.pass_speed_m_s / hoop.commit_N)
-        for name, field in (("return_climb_seconds", "climb_s"), ("return_climb", "climb_N")):
+        for name, field in (("return_climb_seconds", "climb_s"), ("return_climb", "climb_N"),
+                            ("surface_lift", "surface_N")):
             if getattr(args, name, None) is not None:
                 setattr(back, field, getattr(args, name))
         statue = statue_plan_after_hoop(hoop, args.statue_seconds, any_statue=args.any_statue)
@@ -642,6 +643,10 @@ def main(argv=None):
     parser.add_argument("--return-climb", type=float,
                         help=f"hoop-statue mode: upward push in newtons while climbing, on top of the push that "
                              f"held height in the hoop leg (default {ReturnPlan.climb_N:g})")
+    parser.add_argument("--surface-lift", type=float,
+                        help=f"hoop-statue mode: upward push in newtons on top of the hold after the climb, to "
+                             f"stay near the surface while turning back and returning (default "
+                             f"{ReturnPlan.surface_N:g})")
     parser.add_argument("--statue-seconds", type=float,
                         help="hoop-statue mode: time to find and touch Testudo once back at the start "
                              "(default 200; --hold-seconds is the hoop leg's time)")
@@ -684,9 +689,10 @@ def main(argv=None):
     if args.buoyancy is not None and args.mode not in ("height",) + CAMERA_MODES:
         parser.error("--buoyancy needs --mode height, statue, hoop or hoop-statue")
     if args.mode != "hoop-statue" and any(getattr(args, name) is not None for name in (
-            "testudo_heading", "return_seconds", "return_climb_seconds", "return_climb", "statue_seconds")):
-        parser.error("--testudo-heading, --return-seconds, --return-climb-seconds, --return-climb and "
-                     "--statue-seconds need --mode hoop-statue")
+            "testudo_heading", "return_seconds", "return_climb_seconds", "return_climb", "surface_lift",
+            "statue_seconds")):
+        parser.error("--testudo-heading, --return-seconds, --return-climb-seconds, --return-climb, "
+                     "--surface-lift and --statue-seconds need --mode hoop-statue")
     if args.mode == "hoop-statue":
         args.testudo_heading = 0.0 if args.testudo_heading is None else args.testudo_heading
         args.statue_seconds = 200.0 if args.statue_seconds is None else args.statue_seconds
@@ -698,6 +704,8 @@ def main(argv=None):
             parser.error("--return-climb-seconds must be 0-30 s")
         if args.return_climb is not None and not 0 <= args.return_climb <= 0.30:
             parser.error("--return-climb must be 0-0.30 N")
+        if args.surface_lift is not None and not 0 <= args.surface_lift <= 0.10:
+            parser.error("--surface-lift must be 0-0.10 N")
         if not 10 <= args.statue_seconds <= 600:
             parser.error("--statue-seconds must be 10-600 s")
     if args.mode in CAMERA_MODES:

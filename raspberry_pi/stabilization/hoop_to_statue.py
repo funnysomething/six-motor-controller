@@ -5,15 +5,25 @@ Three legs in one run, with one camera model (hoop_seg_v2 has the testudo class 
 
     hoop      HoopMission exactly as --mode hoop runs it, from the countdown to the end of the blind pass.
               It also ends this leg when its time limit (--hold-seconds) runs out; the run goes on anyway.
-    return    CLEAR      forward clear_s on the heading it passed through on, so the hull clears the far rim
-              before it turns
+    return    CLEAR      forward clear_s on the heading it passed through on, so the hull clears the far rim,
+                         climbing all the while; then it holds that heading until the climb is done, so it
+                         turns near the surface
               TURN_BACK  turn in place to the launch heading plus 180 deg, toward the start wall
               RETURN     forward, holding that heading, until dead reckoning puts it back over the start
               FACE       turn to the Testudo heading (--testudo-heading, from the launch heading)
-              From CLEAR on, the vehicle climbs: climb_N up on top of the hold for climb_s, then the hold
-              alone, so it crosses the tank near the surface, above the hoop and the other obstacles.
+              Height: climb_N up on top of the hold for climb_s from the start of CLEAR, then surface_N up on
+              top of the hold through TURN_BACK, RETURN and FACE, so it stays near the surface, above the
+              hoop and the other obstacles. surface_N is small: pressed against the surface it lifts about
+              3 cm3 of hull out of the water, and the thrusters stay under.
     statue    StatueApproach's SCAN, APPROACH, TOUCH and BACK_OFF, unchanged, with --statue-seconds to find
               and touch it. A Testudo seen during FACE starts APPROACH at once.
+
+Reflections: the camera runner labels left-wall mirror images with the pair rule (reflections.py), and the
+statue leg skips tracks labelled reflection, as --mode statue does. That rule leaves images of the water
+surface undecided, and this run searches from near the surface. Testudo stands on the floor, at most 0.25 m
+tall, and the camera is well above that, so the real statue lies below the level line; its surface image
+lies above it. So a track whose bottom edge, levelled with the roll and pitch at the frame's time, is more
+than surface_reflection_deg above the level line is dropped as a surface reflection, labels or not.
 
 Dead reckoning: there is no position sensor (the front and side sonars are not trusted), so the distance
 along the launch heading comes from the forward push sent. The steady speed is pass_speed_m_s per commit_N
@@ -31,6 +41,7 @@ turns and moves forward. The heave still goes out as pulses, since a push under 
 does not spin the propellers.
 """
 
+from collections import deque
 from dataclasses import dataclass, replace
 import math
 
@@ -60,6 +71,8 @@ class ReturnPlan:
     speed_per_N: float = 0.34  # m/s per newton of forward push: pass_speed_m_s / commit_N
     climb_N: float = 0.12  # up, on top of the hold: about 0.03 m/s against 4 N per m/s of vertical drag
     climb_s: float = 10.0  # about 0.3 m: from near the floor to about 0.5-0.6 m, under the 0.91 m surface
+    surface_N: float = 0.03  # up, on top of the hold, after the climb: about 7 mm/s up until the surface
+    surface_reflection_deg: float = 2.0  # a statue track wholly this far above the level line is a surface image
     hold_max_N: float = 0.15
 
 
@@ -104,6 +117,8 @@ class ReturnThenStatue(StatueApproach):
         self.launch_yaw = self.clear_yaw = self.back_yaw = self.testudo_yaw = None
         self.return_distance_m = None
         self.return_until = self.return_target = None
+        self.tilts = deque()  # (time, roll, pitch), for levelling camera angles at the frame's time
+        self.surface_rejects = 0
 
     def begin(self, now, launch_yaw, hold_N, reason):
         """Take over from the hoop leg: the camera is running and the vehicle settled long ago."""
@@ -121,7 +136,8 @@ class ReturnThenStatue(StatueApproach):
         self._enter(CLEAR, now, reason + f"; clearing the hoop for {b.clear_s:g} s and climbing "
                                          f"(hold {self.hold_N:+.3f} N, + down)")
         print(f"return leg: hold {self.hold_N:+.3f} N (+ down), climbing {b.climb_N:g} N for {b.climb_s:g} s, "
-              f"then back to the start and facing {b.testudo_heading_deg:+g} deg from the launch heading",
+              f"then {b.surface_N:g} N up to stay near the surface while it turns back, returns to the start "
+              f"and faces {b.testudo_heading_deg:+g} deg from the launch heading",
               flush=True)
 
     # Turn rate: the gentler plan in the return phases ----------------------------------
@@ -137,10 +153,13 @@ class ReturnThenStatue(StatueApproach):
         limit = math.radians(self.back.turn_rate_dps)
         return max(-limit, min(limit, self.plan.heading_gain * error))
 
+    def _climbing(self, now):
+        return self.climb_until is not None and now < self.climb_until
+
     def _vertical_push(self, now):
-        """+ down: the hold, less the climb push while the climb lasts."""
-        climbing = self.climb_until is not None and now < self.climb_until
-        return self.hold_N - (self.back.climb_N if climbing else 0.0)
+        """+ down: the hold, less the climb push while the climb lasts, then less the push that keeps it
+        near the surface."""
+        return self.hold_N - (self.back.climb_N if self._climbing(now) else self.back.surface_N)
 
     def _move(self, now, goal, surge):
         """Turn toward goal and push forward on T1 and T2, with the vertical push on T3-T5 at the same time."""
@@ -173,8 +192,10 @@ class ReturnThenStatue(StatueApproach):
         if self.mode == CLEAR:
             if elapsed < b.clear_s:
                 return self._move(now, self.clear_yaw, b.clear_N)
+            if self._climbing(now):
+                return self._move(now, self.clear_yaw, 0.0)  # finish the climb before turning
             self._enter(TURN_BACK, now, f"clear of the hoop: turning to {math.degrees(self.back_yaw):.0f} deg, "
-                                        "back toward the start")
+                                        "back toward the start, near the surface")
         if self.mode == TURN_BACK:
             if self._turned(now, self.back_yaw) or elapsed >= b.turn_max_s:
                 self._start_return(now)
@@ -223,6 +244,40 @@ class ReturnThenStatue(StatueApproach):
                          reason + f"; navigating for up to {self.plan.run_s:g} s")
         return self._horizontal(now, 0.0, 0.0)
 
+    # Surface reflections ---------------------------------------------------------------
+
+    def _remember_heading(self, now):
+        super()._remember_heading(now)
+        roll, pitch, _ = self.stab.attitude.euler
+        self.tilts.append((now, roll, pitch))
+        while self.tilts and now - self.tilts[0][0] > 3.0:
+            self.tilts.popleft()
+
+    def _tilt_at(self, t):
+        if not self.tilts:
+            roll, pitch, _ = self.stab.attitude.euler
+            return roll, pitch
+        _, roll, pitch = min(self.tilts, key=lambda tilt: abs(tilt[0] - t))
+        return roll, pitch
+
+    def _on_frame(self, now, message):
+        tracks = message.get("tracks", ())
+        if tracks:
+            width, height = message.get("frame", (1280, 960))
+            focal = self.plan.focal_px * width / 1280.0
+            roll, pitch = self._tilt_at(float(message["t"]))
+            limit = -math.radians(self.back.surface_reflection_deg)
+            kept = []
+            for track in tracks:
+                x0, _, x1, y1 = track["box"]
+                if levelled_elevation((x0 + x1) / 2 - width / 2, y1 - height / 2, focal, roll, pitch) < limit:
+                    self.surface_rejects += 1  # wholly above the level line: an image of the surface
+                else:
+                    kept.append(track)
+            if len(kept) != len(tracks):
+                message = dict(message, tracks=kept)
+        super()._on_frame(now, message)
+
     def _on_sighting(self, now, sighting):
         super()._on_sighting(now, sighting)
         plan = self.plan
@@ -253,7 +308,8 @@ class ReturnThenStatue(StatueApproach):
         return dict(super().log_fields(), return_hold_N=round(self.hold_N, 4),
                     climbing=self.climb_until is not None and now < self.climb_until,
                     back_yaw_deg=deg(self.back_yaw), testudo_yaw_deg=deg(self.testudo_yaw),
-                    return_distance_m=None if self.return_distance_m is None else round(self.return_distance_m, 3))
+                    return_distance_m=None if self.return_distance_m is None else round(self.return_distance_m, 3),
+                    surface_reflections_dropped=self.surface_rejects)
 
 
 class HoopThenStatue:
@@ -326,6 +382,7 @@ class HoopThenStatue:
         self.statue.yaw_sign = hoop.yaw_sign
         self.statue.bias_source = hoop.bias_source
         self.statue.headings = hoop.headings  # frame-time heading lookup keeps its history
+        self.statue.tilts = hoop.tilts  # and the roll and pitch, for levelling
         self.active = self.statue
         self.statue.begin(now, launch, hold, f"hoop leg done ({hoop.reason})")
 
@@ -337,6 +394,19 @@ class HoopThenStatue:
         fields.update(leg="hoop" if self.active is self.hoop else "statue", hoop_result=self.hoop_result,
                       odometer_m=round(self.odometer.along, 3), odometer_speed_m_s=round(self.odometer.speed, 3))
         return fields
+
+
+def levelled_elevation(dx_px, dy_px, focal_px, roll, pitch):
+    """Angle below the level line, rad, of an image point dx_px right and dy_px below the image centre.
+
+    The camera looks along body X, so the ray is rotated by the roll, then the pitch (ZYX, body Z down),
+    as HoopMission._level does.
+    """
+    x, y, z = 1.0, dx_px / focal_px, dy_px / focal_px
+    cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
+    y, z = cr * y - sr * z, sr * y + cr * z
+    x, z = cp * x + sp * z, -sp * x + cp * z
+    return math.atan2(z, math.hypot(x, y))
 
 
 def statue_plan_after_hoop(hoop_plan, run_s, any_statue=False):
