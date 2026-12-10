@@ -1,0 +1,11 @@
+{
+  "data": "/home/chris/hoop-seg-data/hoop_seg_v2/data.yaml",
+  "trial_only": false,
+  "weights": "/home/chris/six-motor-controller/testudo_training/runs/underwater_seg_trial_imx/best.pt",
+  "epochs": 80,
+  "imgsz": 640,
+  "mask_maps": 32,
+  "freeze": 10,
+  "lr0": 0.0005,
+  "seed": 0
+}
