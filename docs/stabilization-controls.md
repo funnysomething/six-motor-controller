@@ -473,6 +473,7 @@ Every motor runs at 50% PWM at most. The controller plans within `motor.max_perc
 
 1. Flash the ESP32: `pio run -e six-motor-i2c -t upload`.
 2. Motor map, propellers in water or clear of hands: `python3 -m raspberry_pi.stabilization.identify_motors --output motors.json`, then `--verify motors.json`.
+   After a rewiring, the window `python3 -m raspberry_pi.stabilization.motor_map_gui` does the same on the Pi's desktop. Run it in the folder that holds `motors.json`, `imu.json` and `vehicle.json`. Each Pi motor row spins that motor + or - alone; pick the thruster that ran and where its jet went. Once the check panel shows no problems, each thruster's Test button spins it through the new map, and Save map writes `motor.pi_motor`, `motor.polarity` and `motor.map_verified` into every ticked file. The other sections stay as they were, so the IMU calibration and dive results carry over. Where a thruster's polarity changes, Save also negates its column in `imu.mag_motor_comp`. Each file is first copied to `<name>.before-remap-<date>-<time>`.
    The map found on the vehicle on 2026-12-04, by spinning one Pi motor at a time and noting which thruster ran:
 
    | Pi motor (motor_control.py) | Thruster | DIR GPIO (header pin) |
