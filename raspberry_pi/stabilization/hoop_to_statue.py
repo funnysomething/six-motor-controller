@@ -1,22 +1,24 @@
-"""Pass through the hoop, go back to the start near the surface, then find and touch Testudo:
+"""Pass through the hoop, back up to the start near the surface, then find and touch Testudo:
 controlsd --mode hoop-statue.
 
 Three legs in one run, with one camera model (hoop_seg_v2 has the testudo class and the three hoop classes):
 
     hoop      HoopMission exactly as --mode hoop runs it, from the countdown to the end of the blind pass.
               It also ends this leg when its time limit (--hold-seconds) runs out; the run goes on anyway.
-    return    CLEAR      forward clear_s on the heading it passed through on, so the hull clears the far rim,
-                         climbing all the while; then it holds that heading until the climb is done, so it
-                         turns near the surface
-              TURN_BACK  turn in place to the launch heading plus 180 deg, toward the start wall
-              RETURN     forward, holding that heading, until dead reckoning puts it back over the start
-              FACE       turn to the Testudo heading (--testudo-heading, from the launch heading)
-              Height: climb_N up on top of the hold for climb_s from the start of CLEAR, then surface_N up on
-              top of the hold through TURN_BACK, RETURN and FACE, so it stays near the surface, above the
-              hoop and the other obstacles. surface_N is small: pressed against the surface it lifts about
-              3 cm3 of hull out of the water, and the thrusters stay under.
-    statue    StatueApproach's SCAN, APPROACH, TOUCH and BACK_OFF, unchanged, with --statue-seconds to find
-              and touch it. A Testudo seen during FACE starts APPROACH at once.
+    return    CLIMB  hold the heading with no forward push while climbing climb_s, so it rises clear of the
+                     hoop before it moves
+              BACK   reverse on T1 and T2, holding the launch heading, until dead reckoning puts it back over
+                     the start. It never turns around.
+              FACE   turn to the launch heading plus --testudo-heading (default 0: forward again)
+              Height: climb_N up on top of the hold through CLIMB, then surface_N up on top of the hold through
+              BACK and FACE, so it stays near the surface, above the hoop and the other obstacles. surface_N
+              is small: pressed against the surface it lifts about 3 cm3 of hull out of the water, and the
+              thrusters stay under.
+    statue    StatueApproach's SCAN, SINK, APPROACH, TOUCH and BACK_OFF with --statue-seconds to find and
+              touch it, and two changes to SCAN: each sweep set goes +-90 deg around the heading (look ahead,
+              then to +90, then to -90), and after sweep_sets sets with no Testudo it turns full circles
+              counterclockwise (to port, seen from above) at the sweep rate until it sees it. A Testudo seen
+              during FACE starts APPROACH at once.
 
 Reflections: the camera runner labels left-wall mirror images with the pair rule (reflections.py), and the
 statue leg skips tracks labelled reflection, as --mode statue does. That rule leaves images of the water
@@ -26,19 +28,20 @@ lies above it. So a track whose bottom edge, levelled with the roll and pitch at
 than surface_reflection_deg above the level line is dropped as a surface reflection, labels or not.
 
 Dead reckoning: there is no position sensor (the front and side sonars are not trusted), so the distance
-along the launch heading comes from the forward push sent. The steady speed is pass_speed_m_s per commit_N
-(0.085 m/s at 0.25 N, timed in the tank), reached through a first-order lag of m_eff times that gain. The
+along the launch heading comes from the push sent on T1 and T2. The steady speed forward is pass_speed_m_s
+per commit_N (0.085 m/s at 0.25 N); in reverse it is reverse_speed_per_N, from the hoop mission's back-up
+(about 0.1 m/s at 0.35 N). Both are reached through a first-order lag of m_eff times the forward gain. The
 odometer counts from the end of the still period, so the hoop leg's forward runs and back-ups both count.
-RETURN ends when the odometer is back at zero, or after return_max_s. --return-seconds replaces the odometer
-with a fixed time. Sway and drift are not counted.
+BACK ends when the odometer is back at zero, or after return_max_s. --return-seconds replaces the odometer
+with a fixed time. Sway and drift are not counted, and neither speed has been timed in reverse.
 
 The hold is the push that kept the hoop leg's height: --buoyancy plus the height integral, clipped to
-hold_max_N. The climb is timed and not sonar-driven, since the down sonar answers on
-under 20% of pings and only the hoop search may use it.
+hold_max_N. The climb is timed and not sonar-driven, since the down sonar answers on under 20% of pings and
+only the hoop search may use it.
 
 All six thrusters may run at once (control.max_active_thrusters 6), so the return leg heaves while it
-turns and moves forward. The heave still goes out as pulses, since a push under min_push_N per thruster
-does not spin the propellers.
+reverses and turns. The heave still goes out as pulses, since a push under min_push_N per thruster does not
+spin the propellers.
 """
 
 from collections import deque
@@ -49,26 +52,26 @@ import numpy as np
 
 from .hoop_mission import HoopMission
 from .mathutil import wrap_pi
-from .statue_approach import ACTIVE, APPROACH, BACK_OFF, TOUCH, ApproachPlan, StatueApproach
+from .statue_approach import ACTIVE, APPROACH, BACK_OFF, SCAN, TOUCH, ApproachPlan, StatueApproach
 from .supervisor import ABORT, DONE
 
-CLEAR, TURN_BACK, RETURN, FACE = "CLEAR", "TURN_BACK", "RETURN", "FACE"
-RETURN_PHASES = (CLEAR, TURN_BACK, RETURN, FACE)
+CLIMB, BACK, FACE = "CLIMB", "BACK", "FACE"
+RETURN_PHASES = (CLIMB, BACK, FACE)
 
 
 @dataclass
 class ReturnPlan:
     testudo_heading_deg: float = 0.0  # heading to face for the search, from the launch heading, + starboard
-    clear_s: float = 4.0  # forward past the hoop before turning: about 0.25 m
-    clear_N: float = 0.20
     turn_rate_dps: float = 8.0  # the hoop mission's turn rate
     turn_done_deg: float = 4.0  # heading within this and the turn stopped: the turn is done
     turn_max_s: float = 45.0  # 180 deg at 8 deg/s is 23 s
-    return_N: float = 0.25  # forward on the way back: the commit push, about 0.085 m/s
+    return_N: float = 0.25  # reverse on the way back: about 0.07 m/s
     return_s: float = None  # fixed return time; None: dead reckoning
-    return_max_s: float = 40.0  # most of the 2.13 m tank at 0.085 m/s
+    return_max_s: float = 45.0  # most of the 2.13 m tank at 0.07 m/s
     max_return_m: float = 1.7  # the odometer never asks for more than this: the tank is 2.13 m long
     speed_per_N: float = 0.34  # m/s per newton of forward push: pass_speed_m_s / commit_N
+    reverse_speed_per_N: float = 0.29  # in reverse: the hoop back-up's 0.1 m/s at 0.35 N; untimed
+    sweep_sets: int = 2  # +-90 deg sweep sets before the full circles
     climb_N: float = 0.12  # up, on top of the hold: about 0.03 m/s against 4 N per m/s of vertical drag
     climb_s: float = 10.0  # about 0.3 m: from near the floor to about 0.5-0.6 m, under the 0.91 m surface
     surface_N: float = 0.03  # up, on top of the hold, after the climb: about 7 mm/s up until the surface
@@ -79,8 +82,9 @@ class ReturnPlan:
 class Odometer:
     """Distance along the launch heading from the forward push sent, through a first-order lag."""
 
-    def __init__(self, speed_per_N, tau_s):
+    def __init__(self, speed_per_N, tau_s, reverse_speed_per_N=None):
         self.speed_per_N, self.tau_s = speed_per_N, max(tau_s, 1e-3)
+        self.reverse_speed_per_N = speed_per_N if reverse_speed_per_N is None else reverse_speed_per_N
         self.axis_yaw = None
         self.speed = self.along = 0.0
         self.last = None
@@ -93,7 +97,8 @@ class Odometer:
             return
         dt = 0.0 if self.last is None else max(0.0, min(0.1, now - self.last))
         self.last = now
-        self.speed += (self.speed_per_N * surge_N - self.speed) * min(1.0, dt / self.tau_s)
+        gain = self.speed_per_N if surge_N >= 0 else self.reverse_speed_per_N
+        self.speed += (gain * surge_N - self.speed) * min(1.0, dt / self.tau_s)
         self.along += self.speed * math.cos(wrap_pi(yaw - self.axis_yaw)) * dt
 
 
@@ -114,18 +119,19 @@ class ReturnThenStatue(StatueApproach):
                                   brake_torque_Nm=0.026)
         self.hold_N = 0.0
         self.climb_until = None
-        self.launch_yaw = self.clear_yaw = self.back_yaw = self.testudo_yaw = None
+        self.launch_yaw = self.testudo_yaw = None
         self.return_distance_m = None
         self.return_until = self.return_target = None
         self.tilts = deque()  # (time, roll, pitch), for levelling camera angles at the frame's time
         self.surface_rejects = 0
+        self.spinning = False  # turning full circles after the sweep sets
+        self.spin_turned = 0.0  # rad turned to port since the circles began
+        self.circles = 0
 
     def begin(self, now, launch_yaw, hold_N, reason):
         """Take over from the hoop leg: the camera is running and the vehicle settled long ago."""
         b = self.back
         self.launch_yaw = launch_yaw
-        self.clear_yaw = self.stab.attitude.yaw  # the heading the blind pass went through on
-        self.back_yaw = wrap_pi(launch_yaw + math.pi)
         self.testudo_yaw = wrap_pi(launch_yaw + math.radians(b.testudo_heading_deg))
         self.hold_N = float(np.clip(hold_N, -b.hold_max_N, b.hold_max_N))
         self.plan = replace(self.plan, buoyancy_N=self.hold_N)  # the statue phases hold height with it too
@@ -133,10 +139,10 @@ class ReturnThenStatue(StatueApproach):
         self.first_message_at = self.last_message_at = now
         self.navigation_started_at = now  # restarted when the search starts
         self.goal_yaw = None
-        self._enter(CLEAR, now, reason + f"; clearing the hoop for {b.clear_s:g} s and climbing "
+        self._enter(CLIMB, now, reason + f"; climbing {b.climb_s:g} s before backing up "
                                          f"(hold {self.hold_N:+.3f} N, + down)")
         print(f"return leg: hold {self.hold_N:+.3f} N (+ down), climbing {b.climb_N:g} N for {b.climb_s:g} s, "
-              f"then {b.surface_N:g} N up to stay near the surface while it turns back, returns to the start "
+              f"then {b.surface_N:g} N up to stay near the surface while it backs up to the start "
               f"and faces {b.testudo_heading_deg:+g} deg from the launch heading",
               flush=True)
 
@@ -162,7 +168,8 @@ class ReturnThenStatue(StatueApproach):
         return self.hold_N - (self.back.climb_N if self._climbing(now) else self.back.surface_N)
 
     def _move(self, now, goal, surge):
-        """Turn toward goal and push forward on T1 and T2, with the vertical push on T3-T5 at the same time."""
+        """Turn toward goal and push forward or back on T1 and T2, with the vertical push on T3-T5 at the same
+        time."""
         extra = self._horizontal(now, self._turn_rate(goal), surge)
         self.heave = self._vertical_push(now)
         self.heave_sent = self.heave_pulse(now, self.heave)
@@ -188,30 +195,21 @@ class ReturnThenStatue(StatueApproach):
 
     def _return_step(self, now):
         b = self.back
-        elapsed = now - self.mode_since
-        if self.mode == CLEAR:
-            if elapsed < b.clear_s:
-                return self._move(now, self.clear_yaw, b.clear_N)
+        if self.mode == CLIMB:
             if self._climbing(now):
-                return self._move(now, self.clear_yaw, 0.0)  # finish the climb before turning
-            self._enter(TURN_BACK, now, f"clear of the hoop: turning to {math.degrees(self.back_yaw):.0f} deg, "
-                                        "back toward the start, near the surface")
-        if self.mode == TURN_BACK:
-            if self._turned(now, self.back_yaw) or elapsed >= b.turn_max_s:
-                self._start_return(now)
-            else:
-                return self._move(now, self.back_yaw, 0.0)
-        if self.mode == RETURN:
+                return self._move(now, self.launch_yaw, 0.0)
+            self._start_return(now)
+        if self.mode == BACK:
             if self._returned(now):
-                self._enter(FACE, now, f"back at the start (odometer {self._along():+.2f} m): turning to "
+                self._enter(FACE, now, f"back at the start (odometer {self._along():+.2f} m): facing "
                                        f"{math.degrees(self.testudo_yaw):.0f} deg to look for Testudo")
             else:
-                error = abs(wrap_pi(self.back_yaw - self.stab.attitude.yaw))
+                error = abs(wrap_pi(self.launch_yaw - self.stab.attitude.yaw))
                 surge = b.return_N * min(1.0, max(0.0, 2.0 - 2.0 * error / math.radians(self.plan.align_deg)))
-                return self._move(now, self.back_yaw, surge)
+                return self._move(now, self.launch_yaw, -surge)
         # FACE
         if self._turned(now, self.testudo_yaw) or now - self.mode_since >= b.turn_max_s:
-            return self._start_search(now, "facing Testudo's heading: looking ahead, then sweeping")
+            return self._start_search(now, "facing forward again: looking ahead, then sweeping +-90 deg")
         return self._move(now, self.testudo_yaw, 0.0)
 
     def _along(self):
@@ -230,7 +228,7 @@ class ReturnThenStatue(StatueApproach):
             speed = max(b.speed_per_N * b.return_N, 1e-3)
             self.return_until = now + min(b.return_max_s, 1.5 * self.return_distance_m / speed + 5.0)
             how = f"about {self.return_distance_m:.2f} m by dead reckoning"
-        self._enter(RETURN, now, f"heading back to the start, {how}, near the surface")
+        self._enter(BACK, now, f"climbed: backing up to the start, {how}, near the surface")
 
     def _returned(self, now):
         if now >= self.return_until:
@@ -243,6 +241,28 @@ class ReturnThenStatue(StatueApproach):
         self._start_scan(now, self.stab.attitude.yaw, 1.0, self.plan.look_ahead_s,
                          reason + f"; navigating for up to {self.plan.run_s:g} s")
         return self._horizontal(now, 0.0, 0.0)
+
+    # Scan: +-90 deg sweep sets, then full circles counterclockwise ---------------------
+
+    def _start_scan(self, now, centre_yaw, first_side, look_s, reason):
+        self.spinning = False
+        super()._start_scan(now, centre_yaw, first_side, look_s, reason)
+
+    def _scan(self, now, yaw):
+        if self.sweeps_done < self.back.sweep_sets:
+            return super()._scan(now, yaw)
+        if not self.spinning:
+            self.spinning, self.spin_turned, self.circles = True, 0.0, 0
+            self.scan_last_yaw = yaw
+            self.reason = (f"no Testudo in {self.sweeps_done} sweep sets: turning full circles counterclockwise")
+            print(self.reason, flush=True)
+        self.spin_turned -= wrap_pi(yaw - self.scan_last_yaw)  # turning to port is counterclockwise from above
+        self.scan_last_yaw = yaw
+        circles = int(self.spin_turned // (2 * math.pi))
+        if circles > self.circles:
+            self.circles = circles
+            self.reason = f"full circle {circles} done with no Testudo: turning on counterclockwise"
+        return self._horizontal(now, -math.radians(self.plan.scan_rate_dps), 0.0)
 
     # Surface reflections ---------------------------------------------------------------
 
@@ -290,13 +310,16 @@ class ReturnThenStatue(StatueApproach):
 
     def phase_text(self):
         if self.mode not in RETURN_PHASES:
+            if self.mode == SCAN and self.spinning:
+                return f"SCAN full circle {self.circles + 1} counterclockwise" + (
+                    f" | paused: {self.paused}" if self.paused else "")
             return super().phase_text()
         text = self.mode
         if self.climb_until is not None and (self.stab.last_step or 0.0) < self.climb_until:
             text += " climbing"
         if self.surge_sent:
-            text += " forward"
-        if self.mode == RETURN and self.odometer is not None:
+            text += " forward" if self.surge_sent > 0 else " back"
+        if self.mode == BACK and self.odometer is not None:
             text += f" | odometer {self.odometer.along:+.2f} m"
         if self.paused:
             text += f" | paused: {self.paused}"
@@ -307,7 +330,7 @@ class ReturnThenStatue(StatueApproach):
         now = self.stab.last_step or 0.0
         return dict(super().log_fields(), return_hold_N=round(self.hold_N, 4),
                     climbing=self.climb_until is not None and now < self.climb_until,
-                    back_yaw_deg=deg(self.back_yaw), testudo_yaw_deg=deg(self.testudo_yaw),
+                    testudo_yaw_deg=deg(self.testudo_yaw), scan_circles=self.circles if self.spinning else None,
                     return_distance_m=None if self.return_distance_m is None else round(self.return_distance_m, 3),
                     surface_reflections_dropped=self.surface_rejects)
 
@@ -322,7 +345,7 @@ class HoopThenStatue:
         self.hoop = HoopMission(stabilizer, vision, hoop_plan)
         back = back or ReturnPlan(speed_per_N=hoop_plan.pass_speed_m_s / max(hoop_plan.commit_N, 1e-3))
         tau = stabilizer.params["hydro"]["m_eff"][0] * back.speed_per_N  # m_eff over the drag the speed implies
-        self.odometer = Odometer(back.speed_per_N, tau)
+        self.odometer = Odometer(back.speed_per_N, tau, back.reverse_speed_per_N)
         self.statue = ReturnThenStatue(stabilizer, vision, statue_plan, back, self.odometer)
         self.active = self.hoop
         self.hoop_result = None
@@ -410,7 +433,8 @@ def levelled_elevation(dx_px, dy_px, focal_px, roll, pitch):
 
 
 def statue_plan_after_hoop(hoop_plan, run_s, any_statue=False):
-    """The statue mission's plan for the third leg: no lift bursts, since it starts near the surface."""
+    """The statue mission's plan for the third leg: +-90 deg sweeps, and no lift bursts, since it starts
+    near the surface."""
     return replace(ApproachPlan(), run_s=run_s, any_statue=any_statue, focal_px=hoop_plan.focal_px,
                    min_push_N=hoop_plan.min_push_N, yaw_sign=hoop_plan.yaw_sign, check_yaw_sign=False,
-                   scan_lift_N=0.0)
+                   scan_lift_N=0.0, sweep_deg=(90.0,))

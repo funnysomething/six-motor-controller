@@ -633,9 +633,9 @@ def main(argv=None):
                              f"(default {HoopPlan.max_backups})")
     parser.add_argument("--testudo-heading", type=float,
                         help="hoop-statue mode: heading to face before looking for Testudo, in degrees from the "
-                             "launch heading, + to starboard (default 0: the way it faced at the start)")
+                             "launch heading, + to starboard (default 0: forward again, the way it faced at the start)")
     parser.add_argument("--return-seconds", type=float,
-                        help="hoop-statue mode: drive back toward the start for this long instead of the "
+                        help="hoop-statue mode: back up toward the start for this long instead of the "
                              "dead-reckoned distance")
     parser.add_argument("--return-climb-seconds", type=float,
                         help=f"hoop-statue mode: climb this long after the hoop, toward the surface "
@@ -645,11 +645,12 @@ def main(argv=None):
                              f"held height in the hoop leg (default {ReturnPlan.climb_N:g})")
     parser.add_argument("--surface-lift", type=float,
                         help=f"hoop-statue mode: upward push in newtons on top of the hold after the climb, to "
-                             f"stay near the surface while turning back and returning (default "
+                             f"stay near the surface while backing up to the start (default "
                              f"{ReturnPlan.surface_N:g})")
     parser.add_argument("--statue-seconds", type=float,
                         help="hoop-statue mode: time to find and touch Testudo once back at the start "
-                             "(default 200; --hold-seconds is the hoop leg's time)")
+                             "(default 300: two sweep sets with their sinks take about 130 s, then 72 s a circle; "
+                             "--hold-seconds is the hoop leg's time)")
     args = parser.parse_args(argv)
     if args.mode in ("hoop", "hoop-statue"):
         if args.no_vision:
@@ -695,7 +696,7 @@ def main(argv=None):
                      "--surface-lift and --statue-seconds need --mode hoop-statue")
     if args.mode == "hoop-statue":
         args.testudo_heading = 0.0 if args.testudo_heading is None else args.testudo_heading
-        args.statue_seconds = 200.0 if args.statue_seconds is None else args.statue_seconds
+        args.statue_seconds = 300.0 if args.statue_seconds is None else args.statue_seconds
         if not -180 <= args.testudo_heading <= 180:
             parser.error("--testudo-heading must be -180 to 180 deg")
         if args.return_seconds is not None and not 0 <= args.return_seconds <= 60:
